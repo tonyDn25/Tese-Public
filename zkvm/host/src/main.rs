@@ -270,8 +270,18 @@ fn run_prove_multi(
                 // in the proof would hand every verifier the preimage and undo the
                 // whole point. Keeping it lets the prover demonstrate provenance
                 // later, to whoever they choose, by revealing it then.
+                // The master salt m is kept so the prover can rederive everything;
+                // the derived salts are what the prover hands out, one at a time:
+                // `body` opens the body commitment (verify-provenance), `value[i]`
+                // opens field i's committed operand or literal (verify-value).
+                // Handing out one derived salt opens nothing else.
                 let salt_path = format!("{path}.salt");
-                fs::write(&salt_path, format!("{body_salt_hex}\n"))?;
+                let (body_s, value_s) = derived_salts(&body_salt_hex, request.fields.len())?;
+                let mut sidecar = format!("master={body_salt_hex}\nbody={body_s}\n");
+                for (i, v) in value_s.iter().enumerate() {
+                    sidecar.push_str(&format!("value[{i}]={v}\n"));
+                }
+                fs::write(&salt_path, sidecar)?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -311,6 +321,19 @@ fn fresh_body_salt() -> anyhow::Result<String> {
     Ok(hex::encode(buf))
 }
 
+/// The salts the guest derives from the master salt, in hex: the body salt and
+/// one value salt per field, in request order. Must match the guest exactly.
+fn derived_salts(master_hex: &str, n_fields: usize) -> anyhow::Result<(String, Vec<String>)> {
+    use sha2::{Digest, Sha256};
+    let m = gps_core::parse_salt(master_hex).map_err(|e| anyhow::anyhow!(e))?
+        .ok_or_else(|| anyhow::anyhow!("no master salt"))?;
+    let body = hex::encode(Sha256::digest(gps_core::body_salt_preimage(&m)));
+    let values = (0..n_fields as u32)
+        .map(|i| hex::encode(Sha256::digest(gps_core::value_salt_preimage(&m, i))))
+        .collect();
+    Ok((body, values))
+}
+
 /// Recompute a proof's body commitment from a body the caller holds, plus the
 /// salt if the proof is salted, and report whether they match.
 ///
@@ -338,17 +361,32 @@ fn run_verify_value(proof_path: &str, expect: &str, salt_hex: &str) -> Result<()
         format!("h:{}", hex::encode(Sha256::digest(&pre)))
     };
 
-    let rule = journal.get("field_selected").and_then(|v| v.as_str()).unwrap_or("");
-    let pred = journal.get("predicate_statement").and_then(|v| v.as_str()).unwrap_or("");
+    // Every field carries its own value salt (2026-12), so the commitment can sit
+    // in any field, not only the first one the legacy top-level keys describe.
+    // Scan each field's rule and predicate, and fall back to the legacy keys for
+    // proofs that have no per-field results.
+    let mut places: Vec<(String, String, String)> = journal.get("field_results")
+        .and_then(|v| v.as_array()).map(|a| a.iter().map(|f| (
+            f.get("field_label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            f.get("field_selected").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            f.get("predicate_statement").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        )).collect()).unwrap_or_default();
+    if places.is_empty() {
+        places.push(("(legacy)".to_string(),
+            journal.get("field_selected").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            journal.get("predicate_statement").and_then(|v| v.as_str()).unwrap_or("").to_string()));
+    }
 
     println!("  proof     : {proof_path}");
     println!("  expecting : {expect:?}");
     println!("  commitment: {want}");
-    let in_rule = rule.contains(&want);
-    let in_pred = pred.contains(&want);
-    if in_rule { println!("  MATCH in the extraction rule   : this is the value the guest read from the signed page."); }
-    if in_pred { println!("  MATCH in the predicate         : this is the value the proof asserts."); }
-    if in_rule || in_pred { Ok(()) } else {
+    let mut found = false;
+    for (label, rule, pred) in &places {
+        if rule.contains(&want) { found = true; println!("  MATCH in field '{label}', extraction rule : this is the value the guest read from the signed page."); }
+        if pred.contains(&want) { found = true; println!("  MATCH in field '{label}', predicate       : this is the value the proof asserts."); }
+    }
+    let (rule, pred) = (places[0].1.as_str(), places[0].2.as_str());
+    if found { Ok(()) } else {
         println!("  NO MATCH. Either the value differs, or the salt is not this proof's.");
         println!("  rule      : {rule}");
         println!("  predicate : {pred}");
@@ -407,11 +445,20 @@ fn build_output_json(receipt: &ProofReceipt, seal_b64: &str, image_id: &str,
             "target_url":          receipt.target_url,
             "body_hash":           receipt.body_hash,
             "binding":             receipt.binding,
+            // Each field's provenance, as committed in the seal. The view used to
+            // drop it, which left a multi-field proof file showing only the first
+            // field's domain at the top level (2026-12).
             "field_results":       receipt.field_results.iter().map(|fr| serde_json::json!({
                 "field_label":         fr.field_label,
                 "field_selected":      fr.field_selected,
                 "predicate_statement": fr.predicate_statement,
                 "predicate_result":    fr.predicate_result,
+                "source_domain":       fr.source_domain,
+                "source_url":          fr.source_url,
+                "source_body_hash":    fr.source_body_hash,
+                "body_commitment_scheme": fr.body_commitment_scheme,
+                "source_session_id":   fr.source_session_id,
+                "trust_anchor":        fr.trust_anchor,
             })).collect::<Vec<_>>(),
         },
         "image_id": image_id,
@@ -605,6 +652,11 @@ fn run_proof(sessions: &Vec<Session>, request: &ProofRequest, registry: &Vec<Sig
     let receipt = prove_info.receipt;
     let total_cycles = prove_info.stats.total_cycles;
     eprintln!("  zkVM total cycles: {}", total_cycles);
+    // The unpadded count is what the guest actually executed; the per-operation
+    // cost model differences it. Printed always, so measuring it no longer needs
+    // a patched host.
+    eprintln!("  zkVM user cycles: {} (segments: {})",
+        prove_info.stats.user_cycles, prove_info.stats.segments);
     receipt.verify(GPS_GUEST_ID)?;
     let proof_receipt: ProofReceipt = receipt.journal.decode()?;
     let image_id = GPS_GUEST_ID.iter().map(|x| format!("{:08x}", x)).collect::<String>();

@@ -21,18 +21,28 @@ fn main() {
     let request:  ProofRequest        = env::read();
     let registry: Vec<SignedKeyEntry> = env::read();
 
-    // keyid -> leaf PEM, populated lazily after verifying the root signature once
-    // per keyid against the pinned GPS root. A leaf key is used to verify response
-    // signatures only after the root has vouched for it.
-    let mut trusted_leaf: HashMap<String, String> = HashMap::new();
+    // (keyid, authority) -> (leaf PEM, not_after), populated lazily after verifying
+    // the root signature once per entry against the pinned GPS root. The cache is
+    // keyed by the authority as well as the keyid, and the expiry is checked on
+    // every use, not only on insertion: a cache keyed by keyid alone let a key the
+    // root vouched for one origin verify a page claiming another origin under the
+    // same keyid, because the domain check ran only when the key was first cached
+    // (ACNS 2027 review A, point 3).
+    let mut trusted_leaf: HashMap<(String, String), (String, i64)> = HashMap::new();
 
-    // The journal's body commitment is salted so that it provides provenance
-    // without handing an enumerating verifier the whole page. The salt is a
-    // private input and is never committed. A malformed salt aborts rather than
-    // degrading silently to the unsalted form, which would be a privacy failure
-    // the prover could not see.
-    let body_salt: Option<Vec<u8>> = gps_core::parse_salt(&request.body_salt_hex)
+    // The journal's commitments are salted so that they provide provenance
+    // without handing an enumerating verifier the whole page. The private input
+    // is a MASTER salt m that is never committed and never shown to anyone. The
+    // body commitment and each field's value commitments use independent salts
+    // derived from m under distinct tags, so a prover who reveals one field's
+    // value salt (to let a verifier check an equality) reveals nothing that
+    // opens the body commitment or any other field (review A, point 1).
+    // A malformed salt aborts rather than degrading silently to the unsalted
+    // form, which would be a privacy failure the prover could not see.
+    let master_salt: Option<Vec<u8>> = gps_core::parse_salt(&request.body_salt_hex)
         .unwrap_or_else(|e| panic!("body_salt_hex: {}", e));
+    let body_salt: Option<Vec<u8>> = master_salt.as_deref()
+        .map(|m| sha256(&gps_core::body_salt_preimage(m)).to_vec());
     let commitment_scheme = gps_core::commitment_scheme(body_salt.as_deref()).to_string();
 
     let all_fields = request.all_fields();
@@ -113,46 +123,51 @@ fn main() {
             .expect("signature-input must start with 'sig1='");
 
         // -- Resolve the origin's leaf key via the root-signed registry ----
-        // (once per keyid). The pinned ROOT must have signed an entry binding this
-        // keyid+domain to a leaf key; only then is the leaf trusted to sign pages.
+        // The pinned ROOT must have signed an entry binding this keyid AND this
+        // page's authority to a leaf key; only then is the leaf trusted to sign
+        // the page. The root signature is verified once per (keyid, authority);
+        // the binding to the authority holds by construction of the cache key,
+        // and the expiry is checked for every page, below.
         let page_keyid = extract_keyid(params_str)
             .unwrap_or_else(|| panic!("Field '{}': signature-input has no keyid", field_req.field_label));
-        if !trusted_leaf.contains_key(&page_keyid) {
-            let signed = registry.iter().find(|s| s.entry.keyid == page_keyid)
+        let page_authority: String = target.response.headers.get("x-gps-authority")
+            .cloned().unwrap_or_else(|| target.domain.clone());
+        let cache_key = (page_keyid.clone(), page_authority.clone());
+        if !trusted_leaf.contains_key(&cache_key) {
+            // Only an entry for this keyid that names this authority can vouch for
+            // the page. An entry for the same keyid under another domain is not a
+            // candidate, so it can neither verify this page nor shadow the right one.
+            let signed = registry.iter()
+                .find(|s| s.entry.keyid == page_keyid && s.entry.domain == page_authority)
                 .unwrap_or_else(|| panic!(
-                    "Field '{}': no registry entry for keyid '{}' — origin key not in the GPS registry",
-                    field_req.field_label, page_keyid));
+                    "Field '{}': no registry entry binds keyid '{}' to authority '{}' — origin key not in the GPS registry for this origin",
+                    field_req.field_label, page_keyid, page_authority));
             let root_sig = base64_decode(&signed.root_sig_b64)
                 .expect("registry entry has invalid base64 root signature");
             verify_ecdsa_p256(GPS_ROOT_PUBLIC_KEY_PEM, &signed.entry.canonical_bytes(), &root_sig)
                 .unwrap_or_else(|e| panic!(
                     "Field '{}': registry entry for '{}' is NOT signed by the GPS root: {}",
                     field_req.field_label, page_keyid, e));
-            // Reject entries whose validity window has closed. not_after == 0 means
-            // "no expiry" (demo/prototype). The response's created timestamp is used as
-            // the reference point so the check is deterministic in-circuit.
-            // `created` is mandatory (see require_created); it used to default to 0
-            // when absent, which made every expiry comparison trivially pass.
-            let signing_ts: i64 = require_created(params_str, &field_req.field_label)
-                .parse()
-                .unwrap_or_else(|_| panic!(
-                    "Field '{}': signature parameter 'created' is not an integer",
-                    field_req.field_label));
-            if signed.entry.not_after > 0 && signing_ts > signed.entry.not_after {
-                panic!(
-                    "Field '{}': registry entry for '{}' expired (not_after={}, created={})",
-                    field_req.field_label, page_keyid,
-                    signed.entry.not_after, signing_ts);
-            }
-            // Bind the entry to the page authority it claims to cover.
-            let page_authority = target.response.headers.get("x-gps-authority")
-                .map(|s| s.as_str()).unwrap_or(&target.domain);
-            assert!(signed.entry.domain == page_authority,
-                "Field '{}': registry entry domain '{}' does not match page authority '{}'",
-                field_req.field_label, signed.entry.domain, page_authority);
-            trusted_leaf.insert(page_keyid.clone(), signed.entry.leaf_pubkey_pem.clone());
+            trusted_leaf.insert(cache_key.clone(),
+                (signed.entry.leaf_pubkey_pem.clone(), signed.entry.not_after));
         }
-        let leaf_pem = trusted_leaf.get(&page_keyid).expect("leaf key resolved above");
+        let (leaf_pem, not_after) = trusted_leaf.get(&cache_key).expect("leaf key resolved above");
+        // Reject entries whose validity window has closed, for EVERY page signed
+        // under the key, not only the first. not_after == 0 means "no expiry"
+        // (demo/prototype). The response's created timestamp is the reference
+        // point so the check is deterministic in-circuit. `created` is mandatory
+        // (see require_created); it used to default to 0 when absent, which made
+        // every expiry comparison trivially pass.
+        let signing_ts: i64 = require_created(params_str, &field_req.field_label)
+            .parse()
+            .unwrap_or_else(|_| panic!(
+                "Field '{}': signature parameter 'created' is not an integer",
+                field_req.field_label));
+        if *not_after > 0 && signing_ts > *not_after {
+            panic!(
+                "Field '{}': registry entry for '{}' expired (not_after={}, created={})",
+                field_req.field_label, page_keyid, not_after, signing_ts);
+        }
 
         if !verified_pages.contains(&page_key) {
             // -- Verify RFC 9421 signature (expensive, only once per page) -
@@ -194,8 +209,12 @@ fn main() {
                 "Field '{}': signature parameter 'created' is not an integer",
                 field_req.field_label));
 
+        // This field's own value salt: independent of the body salt and of every
+        // other field's, so revealing it opens this field's commitments only.
+        let value_salt: Option<Vec<u8>> = master_salt.as_deref()
+            .map(|m| sha256(&gps_core::value_salt_preimage(m, i as u32)).to_vec());
         let (extracted_str, field_pattern, number_format) =
-            extract_field_from(target, field_req, body_salt.as_deref());
+            extract_field_from(target, field_req, value_salt.as_deref());
         let result = evaluate_predicate(&extracted_str, &field_req.predicate,
                                         timestamp_secs, number_format,
                                         &field_req.field_label);
@@ -209,7 +228,7 @@ fn main() {
         // than published. `> 1000` keeps its threshold: that bound is the
         // statement the prover deliberately chose to make.
         let shown_predicate = gps_core::redact_predicate(
-            &field_req.predicate, body_salt.as_deref(), |b| hex::encode(sha256(b)));
+            &field_req.predicate, value_salt.as_deref(), |b| hex::encode(sha256(b)));
         let predicate_statement = format!("{} {}", field_pattern, shown_predicate);
 
         // -- Build provenance ----------------------------------------------
@@ -351,8 +370,9 @@ fn extract_field_from(target: &Transcript, field_req: &gps_core::FieldRequest,
                 gps_core::AnchoredKind::Number(f)   => format!("anchored:\"{}\"->number({:?},w={})", anchor, f, window),
                 // The literal is simultaneously the rule and the value, so
                 // publishing the rule publishes the value. Committed instead, under
-                // the same per-proof salt: a verifier who knows what they are
-                // checking recomputes it, and nobody else learns it.
+                // this field's value salt: a verifier who is given that salt and
+                // knows what they are checking recomputes it, and nobody else
+                // learns it. That salt does not open the body commitment.
                 gps_core::AnchoredKind::Literal(l)  => match gps_core::value_commitment_preimage(salt, l) {
                     Some(pre) => format!("anchored:\"{}\"->h:{}(w={})", anchor, hex::encode(sha256(&pre)), window),
                     None      => format!("anchored:\"{}\"->\"{}\"(w={})", anchor, l, window),

@@ -78,6 +78,12 @@ fn main() -> Result<()> {
                         for fr in &r.field_results {
                             let icon = if fr.predicate_result { "OK" } else { "FAIL" };
                             println!(" {} {}, {}", icon, fr.field_label, fr.predicate_statement);
+                            // Each field's own provenance: a multi-field proof can
+                            // combine origins, so the top-level domain speaks for
+                            // the first field only.
+                            println!("      from {} ({}), key {}, body {} [{}]",
+                                fr.source_domain, fr.source_url, fr.trust_anchor,
+                                fr.source_body_hash, fr.body_commitment_scheme);
                         }
                     } else {
                         println!(" Statement: {}", r.predicate_statement);

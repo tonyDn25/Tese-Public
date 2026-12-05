@@ -8,7 +8,7 @@
 #  costs (Table 6.4), the n=10 timing campaign (Table 6.3), and the browser/
 #  extension flow (Firefox, with instructions).
 #
-#  System under test: this folder  (canonical guest image_id 50e385ca…)
+#  System under test: this folder  (canonical guest image_id 7e868d3f…)
 #
 #  USAGE
 #    ./reproduce.sh <command>
@@ -16,7 +16,7 @@
 #  COMMANDS (fast → slow)
 #    env        Print tool versions and check prerequisites.
 #    build      Build the zkVM host+guest; print the guest image_id and
-#               compare it to the expected 50e385ca… (proves source==artifacts).
+#               compare it to the expected 7e868d3f… (proves source==artifacts).
 #    verify     Verify the four shipped proofs (gps-host + risc0-verifier) and
 #               time the verification (Table 6.7: 20-170 ms).
 #    soundness  Run the 19-case adversarial suite (categories A–K) against the
@@ -40,7 +40,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO"
 
 # -- expected reference values (this machine, 2026-06) ----------------------
-EXP_IMAGE_ID="50e385cac9acdd6b9cc3e6c21a19daf33d6d817cad32d5fe7fe17d2728eddcd0"
+EXP_IMAGE_ID="7e868d3f6c4880b1ce9415a0c082b4b5ec1493f549c1a9db4f62284b2ee850ef"
 TR="$REPO/sessions"
 export GPS_KEY_REGISTRY="$REPO/nginx/keys/gps-keys.json"
 # the dissertation's segment cap; matches Table 6.3 seals and caps proving memory
@@ -290,7 +290,7 @@ cmd_firefox(){
   echo
   echo "${CB}Check the host is alive:${C0}  cat /tmp/gps-host.log   (look for 'wrapper invoked')"
   echo
-  note "A browser-captured proof carries the same image_id (50e385ca…), binding (in-circuit),"
+  note "A browser-captured proof carries the same image_id (7e868d3f…), binding (in-circuit),"
   note "field_selected (anchored:\"Account Balance\"->number(w=300)) and dev_mode=false as the CLI proofs."
   echo
   read -rp "Bring up the server + install the host now? [y/N] " a
@@ -301,22 +301,24 @@ cmd_firefox(){
 }
 
 cmd_expected(){
-  hdr "Expected results (this machine, v12 guest, 2026-09; CPU, 16 GB)"
+  hdr "Expected results (this machine, v14 guest, 2026-12; CPU, 16 GB)"
   cat <<EOF
   image_id            : ${EXP_IMAGE_ID}
-  Proving (Table 6.3) : 1-field 133 s · 2-field 141 s   (n=10 pinned means; the shipped proofs record 160/167 s, loaded machine)
-                        PDF 214 s · cross-page 611 s     (n=3 means; the shipped proofs record 243/1018 s, loaded machine)
+  Proving (Table 5)   : 1-field 124.8 s (n=10) · 2-field 126.6 s (n=8)   pinned means
+                        PDF 184.5 s · cross-page 537.2 s                 (n=3 means)
                         seals: 525 / 526 / 788 KB / 2.29 MB ; peak resident ~4.6 GB, VmPeak ~6.9 GB
-                        1-/2-field/PDF at tier 2^20/2^20/2^21; cross-page 4,456,448 cycles, past 2^22
-                        (all four shipped proofs regenerated at PO2=19 under this guest on 2026-09-05;
-                         the old PO2=18 multipage caveat no longer applies)
-  Verify (Table 6.7)  : 20-170 ms
-  Per-op (Table 6.4)  : ECDSA ~244K/verify · leaf+root ~488K (72% of ~675K proof)
-                        SHA syscall vs sha2 delta <1K cyc · added field ~106K · regex 8.4M
-                        salted body commitment: +10,767 cyc (1.60%) on the 4.3 KB body,
-                        but +6.25% on the 104 KB cross-page body - it hashes the WHOLE body
-  Soundness (Tab. 6.2): 19 cases, 2 controls + 17 attacks across 11 classes (A-K); forgeries/tampering abort, B/C bind first match, D aborts on predicate
-  Cycle counts        : 1-/2-field padded 1,048,576 (2^20) ; raw user ~685,658 (1-field, salted)
+                        padded cycles: 1-/2-field 1,048,576 (2^20); PDF 1,572,864 (three 2^19
+                        segments); cross-page 4,456,448 - all as under v13
+                        (all four shipped proofs regenerated at PO2=19 under this guest, 2026-12-04)
+  Verify              : 20-170 ms
+  User cycles (v14)   : 1-field ~690,700 · 2-field ~819,500 · PDF ~1,165,860 · cross-page ~3,559,930
+  Per-op              : ECDSA ~244K/verify · leaf+root ~488K (about 70% of a one-field proof)
+                        SHA syscall vs sha2 delta <1K cyc · regex 8.4M per field
+                        salted body commitment: +10,767 cyc (1.60%) on the 4.3 KB body when salting
+                        was introduced, +6.25% on the 104 KB cross-page body (hashes the WHOLE body)
+  Soundness           : 20 cases, 2 controls + 18 attacks across 12 classes (A-L); forgeries and
+                        tampering abort, B/C bind first match, D aborts on predicate, L (one keyid,
+                        two origins) aborts under v14 and was accepted by v13
 EOF
 }
 

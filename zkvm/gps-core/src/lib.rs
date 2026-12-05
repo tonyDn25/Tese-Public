@@ -415,7 +415,9 @@ pub fn extract_anchored(body: &str, anchor: &str, window: usize, kind: &Anchored
 // body, because the bare body is what the origin signed.
 
 /// Scheme label committed alongside the value, so a verifier reads how it was formed.
-pub const COMMIT_SALTED: &str   = "sha256(salt||body)";
+/// v2 (2026-12): the body salt is derived from the private master salt m as
+/// `s_body = sha256("gps-body-salt-v1\0" || m)`; see `body_salt_preimage`.
+pub const COMMIT_SALTED: &str   = "sha256(s_body||body),s_body=sha256(tag||m)";
 pub const COMMIT_UNSALTED: &str = "sha256(body)";
 
 /// Decode a hex salt. Returns `None` for the empty string, meaning "unsalted",
@@ -450,6 +452,41 @@ pub fn commitment_preimage(salt: Option<&[u8]>, body: &[u8]) -> Vec<u8> {
 /// The scheme label for a given salt state.
 pub fn commitment_scheme(salt: Option<&[u8]>) -> &'static str {
     if salt.is_some() { COMMIT_SALTED } else { COMMIT_UNSALTED }
+}
+
+// -- Independent salts per commitment (2026-12, ACNS 2027 review A) ----------
+//
+// Until v2 one per-proof salt protected both the body commitment and the value
+// commitments. Checking an equality needs the verifier to hold the salt, and a
+// verifier holding the salt can also test candidate bodies against the body
+// commitment, which for a low-entropy page brings back the dictionary attack the
+// salt was introduced to stop. The private input is now a master salt m that is
+// never revealed. The body salt and each field's value salt are derived from it
+// under distinct tags, so handing out one of them opens exactly one commitment
+// family and, by preimage resistance of SHA-256, says nothing about m or about
+// any other derived salt.
+
+pub const BODY_SALT_TAG: &[u8]  = b"gps-body-salt-v1\x00";
+pub const VALUE_SALT_TAG: &[u8] = b"gps-value-salt-v1\x00";
+
+/// Preimage of the body salt: `"gps-body-salt-v1\0" || m`. The caller hashes it
+/// (the guest through the zkVM accelerator, the host through `sha2`).
+pub fn body_salt_preimage(master: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(BODY_SALT_TAG.len() + master.len());
+    v.extend_from_slice(BODY_SALT_TAG);
+    v.extend_from_slice(master);
+    v
+}
+
+/// Preimage of field `index`'s value salt: `"gps-value-salt-v1\0" || m || be32(index)`.
+/// The index is the field's position in the request, the same order the journal
+/// lists the field results in.
+pub fn value_salt_preimage(master: &[u8], index: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(VALUE_SALT_TAG.len() + master.len() + 4);
+    v.extend_from_slice(VALUE_SALT_TAG);
+    v.extend_from_slice(master);
+    v.extend_from_slice(&index.to_be_bytes());
+    v
 }
 
 // -- Value commitments in the journal (2026-09-05) --------------------------
@@ -1191,6 +1228,36 @@ mod tests {
         let b = super::commitment_preimage(salt.as_deref(), b"x");
         assert_ne!(v, b);
         assert!(v.starts_with(VALUE_TAG));
+    }
+
+    // -- Independent salts (2026-12, review A point 1) -----------------------
+
+    use super::{body_salt_preimage, value_salt_preimage, BODY_SALT_TAG, VALUE_SALT_TAG};
+
+    #[test]
+    fn body_and_value_salt_preimages_are_domain_separated() {
+        let m = [7u8; 16];
+        let b = body_salt_preimage(&m);
+        let v = value_salt_preimage(&m, 0);
+        assert!(b.starts_with(BODY_SALT_TAG));
+        assert!(v.starts_with(VALUE_SALT_TAG));
+        assert_ne!(b, v);
+    }
+
+    #[test]
+    fn each_field_gets_its_own_value_salt_preimage() {
+        let m = [7u8; 16];
+        assert_ne!(value_salt_preimage(&m, 0), value_salt_preimage(&m, 1));
+        assert!(value_salt_preimage(&m, 1).ends_with(&1u32.to_be_bytes()));
+    }
+
+    #[test]
+    fn neither_derived_preimage_is_the_master_itself() {
+        // The master never appears where a derived salt is expected, so a
+        // verifier given a derived salt is never handed m by accident.
+        let m = [7u8; 16];
+        assert_ne!(body_salt_preimage(&m), m.to_vec());
+        assert_ne!(value_salt_preimage(&m, 0), m.to_vec());
     }
 
     #[test]

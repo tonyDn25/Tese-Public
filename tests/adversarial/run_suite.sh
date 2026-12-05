@@ -2,7 +2,8 @@
 # ============================================================================
 # GPS adversarial negative-test suite (cases A–I)
 #
-# Exercises the REAL v13 guest (image_id 50e385ca…) against adversarial inputs.
+# Exercises the REAL guest (v14, image_id 7e868d3f…) against adversarial inputs;
+# case L is also run against the v13 guest as submitted (bin/gps-host-v13), if present.
 # Runs in RISC0_DEV_MODE=1: the guest still EXECUTES in full (every assert/panic
 # fires, every extraction runs), only STARK proving is skipped, so the suite runs
 # in seconds. Dev mode is sound for FUNCTIONAL correctness: it is exactly the
@@ -13,6 +14,9 @@
 #   - attack-sim build  : $ATTACK (zkvm/target/release/host) : cases A,E only
 #     (the attack-sim feature lets the host inject a FORGED value hint via
 #      GPS_SIM_FORGE_VALUE; the production binary cannot do this: KI-23.)
+#
+# Case L (2026-12): one keyid enrolled for an attacker domain, then reused for a forged
+# page claiming the bank's authority (review A point 3).
 #
 # Cases B,C,D craft a NEW body and RE-SIGN it with the origin's leaf key, so the
 # page passes signature+digest verification and we can observe what the in-circuit
@@ -319,6 +323,80 @@ GPS_KEY_REGISTRY="$TMP/reg_K2.json" prove1 "$PROD" "" "$TMP/session_${SID8}_K.js
 if [ -f "$TMP/p.json" ]; then verdict K2 "expired registry entry, no 'created' to check it against" abort proof "UNEXPECTED PROOF"
 else verdict K2 "expired registry entry, no 'created' to check it against" abort abort "$(abort_reason)"; fi
 
+# -- L: one keyid, two origins (2026-12, ACNS 2027 review A point 3) ----------
+# The root legitimately vouches for an ATTACKER's key under keyid "shared-key" for
+# the attacker's own domain. The prover proves one honest field from the attacker's
+# page, which puts the key in the guest's cache, then a second field from a page
+# that claims the bank's authority, carries a forged balance, and is signed with
+# the attacker's key under the same keyid. A guest that checks the domain only when
+# a key is first cached accepts the second page as the bank's.
+openssl ecparam -name prime256v1 -genkey -noout -out "$TMP/l_priv.pem" 2>/dev/null
+openssl ec -in "$TMP/l_priv.pem" -pubout -out "$TMP/l_pub.pem" 2>/dev/null
+L_AUTH_EVIL="attacker.example"
+L_PARAMS=$(printf '%s' "$PARAMS" | sed 's/keyid="gps-nginx"/keyid="shared-key"/')
+sign_page_l() { # <body> <authority> <target-uri> -> sets L_DIG, L_SIG
+  local body="$1" auth="$2" turi="$3"
+  L_DIG="sha-256=:$(openssl dgst -sha256 -binary "$body" | base64 -w0):"
+  printf '"@method": GET\n"@authority": %s\n"@target-uri": %s\n"@status": 200\n"content-digest": %s\n"date": %s\n"@signature-params": %s' \
+    "$auth" "$turi" "$L_DIG" "$DATE" "$L_PARAMS" > "$TMP/base_l.txt"
+  openssl dgst -sha256 -sign "$TMP/l_priv.pem" -out "$TMP/sig_l.der" "$TMP/base_l.txt"
+  L_SIG="sig1=:$(base64 -w0 "$TMP/sig_l.der"):"
+}
+# The attacker's own page: the original body, under the attacker's authority.
+sign_page_l "$ORIG_BODY" "$L_AUTH_EVIL" "https://$L_AUTH_EVIL/evil"
+L_EVIL_SIG="$L_SIG"; L_EVIL_DIG="$L_DIG"
+# The forged "bank" page: balance 999999.00, the bank's authority, the attacker's key.
+mk_balance '999999.00' "$TMP/body_L.html"
+sign_page_l "$TMP/body_L.html" "$AUTH" "$TURI"
+jq --rawfile b "$TMP/body_L.html" --rawfile ob "$ORIG_BODY" \
+   --arg bsig "$L_SIG" --arg bdig "$L_DIG" --arg esig "$L_EVIL_SIG" --arg edig "$L_EVIL_DIG" \
+   --arg si "sig1=$L_PARAMS" --arg ea "$L_AUTH_EVIL" '
+  (.pages[0]) as $p |
+  .pages = [
+    ($p | .request.path = "/evil" | .domain = $ea | .response.body = $ob
+        | .response.headers.signature = $esig | .response.headers["content-digest"] = $edig
+        | .response.headers["signature-input"] = $si
+        | .response.headers["x-gps-authority"] = $ea
+        | .response.headers["x-gps-target-uri"] = ("https://" + $ea + "/evil")),
+    ($p | .response.body = $b
+        | .response.headers.signature = $bsig | .response.headers["content-digest"] = $bdig
+        | .response.headers["signature-input"] = $si)
+  ]' "$SESS" > "$TMP/session_${SID8}_L.json"
+# Registry: the honest bank entry, plus the root-signed entry for the attacker's key.
+L_LEAF64=$(grep -v '^-----' "$TMP/l_pub.pem" | tr -d '[:space:]')
+printf 'gps-key-registry-v1\nkeyid=shared-key\ndomain=%s\nnot_after=0\nleaf=%s' "$L_AUTH_EVIL" "$L_LEAF64" > "$TMP/canon_l"
+openssl dgst -sha256 -sign "$REPO/nginx/keys/gps_root_private.pem" -out "$TMP/rsig_l.der" "$TMP/canon_l"
+jq --arg s "$(base64 -w0 "$TMP/rsig_l.der")" --rawfile l "$TMP/l_pub.pem" --arg d "$L_AUTH_EVIL" \
+   '. + [{entry:{keyid:"shared-key",domain:$d,leaf_pubkey_pem:$l,not_after:0},root_sig_b64:$s}]' "$REG" > "$TMP/reg_L.json"
+prove_l() { # <binary>
+  rm -f "$TMP/p.json"
+  LAST_OUT=$(GPS_KEY_REGISTRY="$TMP/reg_L.json" "$1" prove --session "$TMP/session_${SID8}_L.json" --url /account \
+    --field "$BAL" --predicate "> 1000" --field-url /evil \
+    --field "$BAL" --predicate "> 100000" --field-url /account --output "$TMP/p.json" 2>&1)
+}
+prove_l "$PROD"
+if [ -f "$TMP/p.json" ]; then verdict L "one keyid, two origins: attacker key cached, then a forged bank page" abort proof "UNEXPECTED PROOF, journal claims $(jq -r '.journal.field_results[1].source_domain' "$TMP/p.json")"
+else verdict L "one keyid, two origins: attacker key cached, then a forged bank page" abort abort "$(abort_reason)"; fi
+# The same inputs against the guest as submitted (v13, image 50e385ca), when that
+# binary is present, to record that the defect was real and not only in the listing.
+if [ -x "$REPO/bin/gps-host-v13" ]; then
+  prove_l "$REPO/bin/gps-host-v13"
+  if [ -f "$TMP/p.json" ]; then
+    cp "$TMP/p.json" "$REPO/tests/adversarial/case_L_v13_proof.json"
+    # The v13 host's proof view omits per-field provenance, so read it from the
+    # journal committed in the seal, through the standalone verifier.
+    VER="$REPO/zkvm/target/release/risc0-verifier"
+    if [ -x "$VER" ]; then
+      L_FROM=$("$VER" "$TMP/p.json" --image-id 50e385cac9acdd6b9cc3e6c21a19daf33d6d817cad32d5fe7fe17d2728eddcd0 2>&1 \
+        | grep -E "^ OK|from " | sed 's/^ *//' | paste -sd' ' | sed 's/ body [0-9a-f]*//g')
+    else L_FROM="(build risc0-verifier to decode the per-field provenance)"; fi
+    NOTES+=("L on the v13 guest (as submitted): PROOF produced. Committed journal, per field: ${L_FROM}. Proof saved as case_L_v13_proof.json")
+  else
+    NOTES+=("L on the v13 guest (as submitted): aborted, $(abort_reason)")
+  fi
+  echo "  [v13] ${NOTES[-1]}"
+fi
+
 echo
 echo "=== $overall_pass passed, $overall_fail failed ==="
 
@@ -328,7 +406,7 @@ echo "=== $overall_pass passed, $overall_fail failed ==="
   echo
   echo "Generated by \`tests/adversarial/run_suite.sh\` on $(date -u '+%Y-%m-%d %H:%M UTC')."
   echo
-  echo "- **Guest:** v13, image_id \`50e385ca…\` (production binary \`bin/gps-host\`)."
+  echo "- **Guest:** v14, image_id \`7e868d3f…\` (production binary \`bin/gps-host\`). v14 = v13 plus the key cache keyed by (keyid, authority) with expiry checked per page, and independent body/value salts (ACNS 2027 review A)."
   echo "- **Mode:** \`RISC0_DEV_MODE=1\`: the guest executes in full (all asserts/panics/extraction"
   echo "  run); only the STARK seal is skipped. Functional soundness is exactly what is tested."
   echo "- **Forged-hint cases (A, E):** run against the \`--features attack-sim\` build"
@@ -347,6 +425,11 @@ echo "=== $overall_pass passed, $overall_fail failed ==="
   for r in "${ROWS[@]}"; do echo "$r"; done
   echo
   echo "**Totals: $overall_pass passed, $overall_fail failed.**"
+  if [ "${#NOTES[@]}" -gt 0 ]; then
+    echo
+    echo "**Against the guest as submitted:**"
+    for n in "${NOTES[@]}"; do echo "- $n"; done
+  fi
   cat <<'DISCUSSION'
 
 ## Discussion

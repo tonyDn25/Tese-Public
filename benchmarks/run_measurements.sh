@@ -41,20 +41,24 @@ MW2='regex:Caixadirecta, .{0,50}?(António Silva)|||welcome_name'
 # run_config <logname> <n> -- <prove args...>
 run_config() {
   local name="$1" n="$2"; shift 3   # drop name n --
-  local log="$RAW/$name.log"; : > "$log"
+  local log="$RAW/$name.log"; : > "$log"; : > "$RAW/$name.detail"
   local out="$REPO/benchmarks/_tmp_${name}.json"
   echo "[$(date +%H:%M:%S)] config $name : n=$n" | tee -a "$PROG"
   for i in $(seq 1 "$n"); do
     rm -f "$out" "$out.salt"
-    taskset -c "$CORES" "$BIN" prove "$@" --output "$out" >/dev/null 2>&1
+    taskset -c "$CORES" "$BIN" prove "$@" --output "$out" > "$out.err" 2>&1
     if [ -f "$out" ]; then
-      local t dm; t=$(jq -r '.metadata.proof_time_seconds' "$out"); dm=$(jq -r '.metadata.dev_mode' "$out")
+      local t dm sz tc uc; t=$(jq -r '.metadata.proof_time_seconds' "$out"); dm=$(jq -r '.metadata.dev_mode' "$out")
+      sz=$(jq -r '.metadata.proof_size_bytes' "$out")
+      tc=$(grep -oE "total cycles: [0-9]+" "$out.err" | grep -oE "[0-9]+$")
+      uc=$(grep -oE "user cycles: [0-9]+" "$out.err" | grep -oE "[0-9]+$")
       echo "$t" >> "$log"
-      echo "[$(date +%H:%M:%S)]   $name run $i/$n : ${t}s (dev_mode=$dm)" | tee -a "$PROG"
+      echo "$t $sz $tc $uc" >> "$RAW/$name.detail"
+      echo "[$(date +%H:%M:%S)]   $name run $i/$n : ${t}s seal=${sz}B cycles=${tc} user=${uc} (dev_mode=$dm)" | tee -a "$PROG"
     else
       echo "[$(date +%H:%M:%S)]   $name run $i/$n : FAILED (no proof)" | tee -a "$PROG"
     fi
-    rm -f "$out" "$out.salt"
+    rm -f "$out" "$out.salt" "$out.err"
   done
 }
 
@@ -97,9 +101,9 @@ for key,desc in cfgs:
         rows.append(f"| {desc} | 0 |, |, |, |, |")
 out=os.path.join(repo,"benchmarks","n10_measurements.md")
 with open(out,"w") as f:
-    f.write("# CPU-pinned real-STARK measurements (v13 guest, image_id 50e385ca...)\n\n")
+    f.write("# CPU-pinned real-STARK measurements (v14 guest, image_id 7e868d3f...)\n\n")
     f.write(f"Generated {datetime.datetime.utcnow():%Y-%m-%d %H:%M UTC} by `benchmarks/run_measurements.sh`.\n\n")
-    f.write("- **Guest:** v13, image_id `50e385ca…` (`bin/gps-host`).\n")
+    f.write("- **Guest:** v14, image_id `7e868d3f…` (`bin/gps-host`). The v13 results are kept in `n10_measurements_v13.md` and `raw_v13/`.\n")
     f.write(f"- **Real STARK proofs** (`dev_mode=false`), each pinned with `taskset -c {os.environ.get('CORES','0-15')}`,\n")
     f.write("  `GPS_SEGMENT_PO2=19` (matches the canonical proofs; bounds peak RAM ~6.9 GB).\n")
     f.write(f"- Machine: 16-core CPU, 16 GB, shared with the live desktop session. Key configs n={nkey}; PDF/cross-page n={naux}.\n")
