@@ -68,7 +68,11 @@ fn main() -> Result<()> {
         Ok(()) => {
             println!("VALID");
             println!("----------------------------------------------");
-            match receipt.journal.decode::<ProofReceipt>() {
+            // v15 journals carry two extra fields; older guests' journals are
+            // decoded in their own layout and converted.
+            let decoded = receipt.journal.decode::<ProofReceipt>()
+                .or_else(|_| receipt.journal.decode::<gps_core::ProofReceiptV14>().map(ProofReceipt::from));
+            match decoded {
                 Ok(r) => {
                     println!(" Domain   : {}", r.server_domain);
                     println!(" Timestamp: {}", r.server_timestamp);
@@ -89,6 +93,11 @@ fn main() -> Result<()> {
                         println!(" Statement: {}", r.predicate_statement);
                         println!(" Result   : {}", if r.predicate_result { "TRUE" } else { "FALSE" });
                     }
+                    for (k, i) in &r.same_value {
+                        println!(" Subject  : field {} reads the same value as field {}", i, k);
+                    }
+                    println!(" Revocation: {}", if r.revocation_list_issued_at == 0 { "no list checked".to_string() }
+                        else { format!("checked against the root's list issued at {}", r.revocation_list_issued_at) });
                 }
                 Err(e) => {
                     println!(" (journal decode failed: {}, raw bytes follow)", e);

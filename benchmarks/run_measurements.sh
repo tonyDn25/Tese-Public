@@ -101,9 +101,9 @@ for key,desc in cfgs:
         rows.append(f"| {desc} | 0 |, |, |, |, |")
 out=os.path.join(repo,"benchmarks","n10_measurements.md")
 with open(out,"w") as f:
-    f.write("# CPU-pinned real-STARK measurements (v14 guest, image_id 7e868d3f...)\n\n")
+    f.write("# CPU-pinned real-STARK measurements (v15 guest, image_id 785326d1...)\n\n")
     f.write(f"Generated {datetime.datetime.utcnow():%Y-%m-%d %H:%M UTC} by `benchmarks/run_measurements.sh`.\n\n")
-    f.write("- **Guest:** v14, image_id `7e868d3f…` (`bin/gps-host`). The v13 results are kept in `n10_measurements_v13.md` and `raw_v13/`.\n")
+    f.write("- **Guest:** v15, image_id `785326d1…` (`bin/gps-host`). Earlier results: `n10_measurements_v13.md` / `raw_v13/`, `n10_measurements_v14.md` / `raw_v14/`.\n")
     f.write(f"- **Real STARK proofs** (`dev_mode=false`), each pinned with `taskset -c {os.environ.get('CORES','0-15')}`,\n")
     f.write("  `GPS_SEGMENT_PO2=19` (matches the canonical proofs; bounds peak RAM ~6.9 GB).\n")
     f.write(f"- Machine: 16-core CPU, 16 GB, shared with the live desktop session. Key configs n={nkey}; PDF/cross-page n={naux}.\n")

@@ -2,7 +2,7 @@
 # ============================================================================
 # GPS adversarial negative-test suite (cases A–I)
 #
-# Exercises the REAL guest (v14, image_id 7e868d3f…) against adversarial inputs;
+# Exercises the REAL guest (v15, image_id 785326d1…) against adversarial inputs;
 # case L is also run against the v13 guest as submitted (bin/gps-host-v13), if present.
 # Runs in RISC0_DEV_MODE=1: the guest still EXECUTES in full (every assert/panic
 # fires, every extraction runs), only STARK proving is skipped, so the suite runs
@@ -397,6 +397,67 @@ if [ -x "$REPO/bin/gps-host-v13" ]; then
   echo "  [v13] ${NOTES[-1]}"
 fi
 
+# -- M: subject binding across pages (v15, review A point 2) -------------------
+# A second page, /profile, signed by the same honest origin, states a holder. The
+# prover proves the holder on /account and, bound to it with --field-same-as, the
+# holder on /profile. With the same holder the proof exists and commits the
+# binding; with Alice on one page and Bob on the other it must abort.
+mk_profile_session() { # <holder> <out_session>
+  local holder="$1" out="$2" body="$TMP/profile_body.html" dig sig turi="https://172.18.0.50/profile"
+  perl -0777 -pe "s/Alice Smith/$holder/g" "$ORIG_BODY" > "$body"
+  dig="sha-256=:$(openssl dgst -sha256 -binary "$body" | base64 -w0):"
+  printf '"@method": GET\n"@authority": %s\n"@target-uri": %s\n"@status": 200\n"content-digest": %s\n"date": %s\n"@signature-params": %s' \
+    "$AUTH" "$turi" "$dig" "$DATE" "$PARAMS" > "$TMP/base_m.txt"
+  openssl dgst -sha256 -sign "$LEAF_PRIV" -out "$TMP/sig_m.der" "$TMP/base_m.txt"
+  sig="sig1=:$(base64 -w0 "$TMP/sig_m.der"):"
+  jq --rawfile b "$body" --arg sig "$sig" --arg dig "$dig" --arg turi "$turi" '
+    (.pages[0]) as $p |
+    .pages = [ .pages[0],
+      ($p | .request.path = "/profile" | .response.body = $b
+          | .response.headers.signature = $sig | .response.headers["content-digest"] = $dig
+          | .response.headers["x-gps-target-uri"] = $turi) ]' "$SESS" > "$out"
+}
+prove_m() { # <session>
+  rm -f "$TMP/p.json"
+  LAST_OUT=$("$PROD" prove --session "$1" --url /account \
+    --field "$HOLDER" --predicate '== "Alice Smith"' --field-url /account --field-same-as '' \
+    --field 'regex:Account Holder.{0,300}?([A-Z][a-z]+ [A-Z][a-z]+)|||profile_holder' --predicate 'contains  ' \
+      --field-url /profile --field-same-as 0 \
+    --output "$TMP/p.json" 2>&1)
+}
+mk_profile_session "Alice Smith" "$TMP/session_${SID8}_M1.json"
+prove_m "$TMP/session_${SID8}_M1.json"
+if [ -f "$TMP/p.json" ]; then verdict M1 "control: same holder on /account and /profile, bound" proof proof "same_value $(jq -c '.journal.same_value' "$TMP/p.json")"
+else verdict M1 "control: same holder on /account and /profile, bound" proof abort "UNEXPECTED: $(abort_reason)"; fi
+mk_profile_session "Bob Jones" "$TMP/session_${SID8}_M2.json"
+prove_m "$TMP/session_${SID8}_M2.json"
+if [ -f "$TMP/p.json" ]; then verdict M2 "Alice on /account, Bob on /profile, bound" abort proof "UNEXPECTED PROOF, binding not enforced"
+else verdict M2 "Alice on /account, Bob on /profile, bound" abort abort "$(abort_reason)"; fi
+
+# -- N: revocation list (v15, review C point 4) ---------------------------------
+CREATED=$(printf '%s' "$PARAMS" | grep -oE 'created=[0-9]+' | cut -d= -f2)
+mk_rl() { # <issued_at> <revoked_at or empty> <out> [corrupt]
+  local issued="$1" rat="$2" out="$3" canon="gps-revocation-v1\nissued_at=$1" rev='[]'
+  if [ -n "$rat" ]; then canon="$canon\nrevoked=gps-nginx|172.18.0.50|$rat"; rev="[{\"keyid\":\"gps-nginx\",\"domain\":\"172.18.0.50\",\"revoked_at\":$rat}]"; fi
+  printf "$canon" > "$TMP/canon_rl"
+  openssl dgst -sha256 -sign "$REPO/nginx/keys/gps_root_private.pem" -out "$TMP/rsig_rl.der" "$TMP/canon_rl"
+  local s; s=$(base64 -w0 "$TMP/rsig_rl.der"); [ -n "${4:-}" ] && s="${s:0:40}AAAA${s:44}"
+  jq -n --argjson i "$issued" --argjson r "$rev" --arg s "$s" '{list:{issued_at:$i,revoked:$r},root_sig_b64:$s}' > "$out"
+}
+prove_n() { rm -f "$TMP/p.json"; LAST_OUT=$(GPS_REVOCATION_LIST="$1" "$PROD" prove --session "$SESS" --url /account --field "$BAL" --predicate "> 1000" --output "$TMP/p.json" 2>&1); }
+mk_rl $((CREATED+1000)) $((CREATED-1)) "$TMP/rl_N1.json"; prove_n "$TMP/rl_N1.json"
+if [ -f "$TMP/p.json" ]; then verdict N1 "key revoked before the page was signed" abort proof "UNEXPECTED PROOF"
+else verdict N1 "key revoked before the page was signed" abort abort "$(abort_reason)"; fi
+mk_rl $((CREATED+1000)) $((CREATED+10)) "$TMP/rl_N2.json"; prove_n "$TMP/rl_N2.json"
+if [ -f "$TMP/p.json" ]; then verdict N2 "control: key revoked only after the page was signed" proof proof "revocation_list_issued_at $(jq -r '.journal.revocation_list_issued_at' "$TMP/p.json")"
+else verdict N2 "control: key revoked only after the page was signed" proof abort "UNEXPECTED: $(abort_reason)"; fi
+mk_rl $((CREATED-1)) "" "$TMP/rl_N3.json"; prove_n "$TMP/rl_N3.json"
+if [ -f "$TMP/p.json" ]; then verdict N3 "revocation list older than the page" abort proof "UNEXPECTED PROOF"
+else verdict N3 "revocation list older than the page" abort abort "$(abort_reason)"; fi
+mk_rl $((CREATED+1000)) "" "$TMP/rl_N4.json" corrupt; prove_n "$TMP/rl_N4.json"
+if [ -f "$TMP/p.json" ]; then verdict N4 "forged root signature on the revocation list" abort proof "UNEXPECTED PROOF"
+else verdict N4 "forged root signature on the revocation list" abort abort "$(abort_reason)"; fi
+
 echo
 echo "=== $overall_pass passed, $overall_fail failed ==="
 
@@ -406,7 +467,7 @@ echo "=== $overall_pass passed, $overall_fail failed ==="
   echo
   echo "Generated by \`tests/adversarial/run_suite.sh\` on $(date -u '+%Y-%m-%d %H:%M UTC')."
   echo
-  echo "- **Guest:** v14, image_id \`7e868d3f…\` (production binary \`bin/gps-host\`). v14 = v13 plus the key cache keyed by (keyid, authority) with expiry checked per page, and independent body/value salts (ACNS 2027 review A)."
+  echo "- **Guest:** v15, image_id \`785326d1…\` (production binary \`bin/gps-host\`). v14 added the key cache keyed by (keyid, authority) with expiry checked per page and independent body/value salts (ACNS 2027 review A); v15 adds in-circuit subject binding (cases M) and a root-signed revocation list (cases N)."
   echo "- **Mode:** \`RISC0_DEV_MODE=1\`: the guest executes in full (all asserts/panics/extraction"
   echo "  run); only the STARK seal is skipped. Functional soundness is exactly what is tested."
   echo "- **Forged-hint cases (A, E):** run against the \`--features attack-sim\` build"

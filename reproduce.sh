@@ -8,7 +8,7 @@
 #  costs (Table 6.4), the n=10 timing campaign (Table 6.3), and the browser/
 #  extension flow (Firefox, with instructions).
 #
-#  System under test: this folder  (canonical guest image_id 7e868d3f…)
+#  System under test: this folder  (canonical guest image_id 785326d1…)
 #
 #  USAGE
 #    ./reproduce.sh <command>
@@ -16,7 +16,7 @@
 #  COMMANDS (fast → slow)
 #    env        Print tool versions and check prerequisites.
 #    build      Build the zkVM host+guest; print the guest image_id and
-#               compare it to the expected 7e868d3f… (proves source==artifacts).
+#               compare it to the expected 785326d1… (proves source==artifacts).
 #    verify     Verify the four shipped proofs (gps-host + risc0-verifier) and
 #               time the verification (Table 6.7: 20-170 ms).
 #    soundness  Run the 19-case adversarial suite (categories A–K) against the
@@ -40,7 +40,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO"
 
 # -- expected reference values (this machine, 2026-06) ----------------------
-EXP_IMAGE_ID="7e868d3f6c4880b1ce9415a0c082b4b5ec1493f549c1a9db4f62284b2ee850ef"
+EXP_IMAGE_ID="785326d13e8dc6f75dedb5faeb4f8d3b5ac5b0c15645a7b56e6e589799c671eb"
 TR="$REPO/sessions"
 export GPS_KEY_REGISTRY="$REPO/nginx/keys/gps-keys.json"
 # the dissertation's segment cap; matches Table 6.3 seals and caps proving memory
@@ -290,7 +290,7 @@ cmd_firefox(){
   echo
   echo "${CB}Check the host is alive:${C0}  cat /tmp/gps-host.log   (look for 'wrapper invoked')"
   echo
-  note "A browser-captured proof carries the same image_id (7e868d3f…), binding (in-circuit),"
+  note "A browser-captured proof carries the same image_id (785326d1…), binding (in-circuit),"
   note "field_selected (anchored:\"Account Balance\"->number(w=300)) and dev_mode=false as the CLI proofs."
   echo
   read -rp "Bring up the server + install the host now? [y/N] " a
@@ -301,24 +301,25 @@ cmd_firefox(){
 }
 
 cmd_expected(){
-  hdr "Expected results (this machine, v14 guest, 2026-12; CPU, 16 GB)"
+  hdr "Expected results (this machine, v15 guest, 2026-12; CPU, 16 GB)"
   cat <<EOF
   image_id            : ${EXP_IMAGE_ID}
-  Proving (Table 5)   : 1-field 124.8 s (n=10) · 2-field 126.6 s (n=8)   pinned means
-                        PDF 184.5 s · cross-page 537.2 s                 (n=3 means)
+  Proving (Table 5)   : 1-field 124.7 s (n=10) · 2-field 125.6 s (n=10)  pinned means
+                        PDF 188.9 s · cross-page 528.6 s                 (n=3 means)
                         seals: 525 / 526 / 788 KB / 2.29 MB ; peak resident ~4.6 GB, VmPeak ~6.9 GB
                         padded cycles: 1-/2-field 1,048,576 (2^20); PDF 1,572,864 (three 2^19
-                        segments); cross-page 4,456,448 - all as under v13
-                        (all four shipped proofs regenerated at PO2=19 under this guest, 2026-12-04)
+                        segments); cross-page 4,456,448 - all as under v13 and v14
+                        (all four shipped proofs regenerated at PO2=19 under this guest, 2026-12-05)
   Verify              : 20-170 ms
-  User cycles (v14)   : 1-field ~690,700 · 2-field ~819,500 · PDF ~1,165,860 · cross-page ~3,559,930
+  User cycles (v15)   : 1-field ~691,700 · 2-field ~820,550 · PDF ~1,167,180 · cross-page ~3,561,490
   Per-op              : ECDSA ~244K/verify · leaf+root ~488K (about 70% of a one-field proof)
                         SHA syscall vs sha2 delta <1K cyc · regex 8.4M per field
                         salted body commitment: +10,767 cyc (1.60%) on the 4.3 KB body when salting
                         was introduced, +6.25% on the 104 KB cross-page body (hashes the WHOLE body)
-  Soundness           : 20 cases, 2 controls + 18 attacks across 12 classes (A-L); forgeries and
+  Soundness           : 26 cases, 4 controls + 22 attacks across 14 classes (A-N); forgeries and
                         tampering abort, B/C bind first match, D aborts on predicate, L (one keyid,
-                        two origins) aborts under v14 and was accepted by v13
+                        two origins) aborts and was accepted by v13, M (subject binding) and
+                        N (revocation list) abort on mismatch, revoked key, stale or forged list
 EOF
 }
 

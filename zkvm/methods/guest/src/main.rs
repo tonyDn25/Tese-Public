@@ -1,6 +1,6 @@
 #![no_main]
 
-use gps_core::{Extractor, ProofReceipt, ProofRequest, Session, SignedKeyEntry, Transcript};
+use gps_core::{Extractor, ProofReceipt, ProofRequest, Session, SignedKeyEntry, SignedRevocationList, Transcript};
 use risc0_zkvm::guest::env;
 use base64::Engine as _;
 use std::collections::HashMap;
@@ -20,6 +20,23 @@ fn main() {
     let sessions: Vec<Session>        = env::read();
     let request:  ProofRequest        = env::read();
     let registry: Vec<SignedKeyEntry> = env::read();
+    // v15: an optional root-signed revocation list. When present it is checked
+    // against every page and its issue time is committed; when absent the journal
+    // says so (0), and a verifier that requires revocation checking rejects it.
+    let revocation: Option<SignedRevocationList> = env::read();
+    let revocation_issued_at: i64 = match &revocation {
+        None => 0,
+        Some(srl) => {
+            let sig = base64_decode(&srl.root_sig_b64)
+                .expect("revocation list has invalid base64 root signature");
+            verify_ecdsa_p256(GPS_ROOT_PUBLIC_KEY_PEM, &srl.list.canonical_bytes(), &sig)
+                .unwrap_or_else(|e| panic!("revocation list is NOT signed by the GPS root: {}", e));
+            srl.list.issued_at
+        }
+    };
+    // Read values per field, for subject bindings (v15).
+    let mut read_values: Vec<String> = Vec::new();
+    let mut same_value: Vec<(u32, u32)> = Vec::new();
 
     // (keyid, authority) -> (leaf PEM, not_after), populated lazily after verifying
     // the root signature once per entry against the pinned GPS root. The cache is
@@ -168,6 +185,17 @@ fn main() {
                 "Field '{}': registry entry for '{}' expired (not_after={}, created={})",
                 field_req.field_label, page_keyid, not_after, signing_ts);
         }
+        // Revocation (v15): the list must post-date the page, so any revocation in
+        // force when the page was signed is in it; then the key must not be revoked
+        // at the page's signed time.
+        if let Some(srl) = &revocation {
+            assert!(srl.list.issued_at >= signing_ts,
+                "Field '{}': revocation list issued at {} predates the page (created={}); a newer list is required",
+                field_req.field_label, srl.list.issued_at, signing_ts);
+            assert!(!srl.list.refuses(&page_keyid, &page_authority, signing_ts),
+                "Field '{}': key '{}' for '{}' is revoked (page created={})",
+                field_req.field_label, page_keyid, page_authority, signing_ts);
+        }
 
         if !verified_pages.contains(&page_key) {
             // -- Verify RFC 9421 signature (expensive, only once per page) -
@@ -223,6 +251,19 @@ fn main() {
             panic!("Predicate '{}' is FALSE for value '{}' — proof aborted.",
                 field_req.predicate, extracted_str);
         }
+
+        // Subject binding (v15): this field's read value must be byte-identical to
+        // an earlier field's. The pair is committed; the values are not.
+        if let Some(k) = field_req.same_value_as {
+            let k_us = k as usize;
+            assert!(k_us < i,
+                "Field '{}': same_value_as={} must name an earlier field", field_req.field_label, k);
+            assert!(read_values[k_us] == extracted_str,
+                "Field '{}': subject binding violated, its value differs from field {}'s",
+                field_req.field_label, k);
+            same_value.push((k, i as u32));
+        }
+        read_values.push(extracted_str.clone());
 
         // An equality operand is a value, not a bound, so it is committed rather
         // than published. `> 1000` keeps its threshold: that bound is the
@@ -288,6 +329,8 @@ fn main() {
         field_results,
         trust_anchor:        legacy_trust_anchor,
         binding:             "in-circuit".to_string(),
+        same_value,
+        revocation_list_issued_at: revocation_issued_at,
     });
 }
 

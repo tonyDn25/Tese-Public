@@ -1,8 +1,8 @@
-# CPU-pinned real-STARK measurements (v14 guest, image_id 7e868d3f...)
+# CPU-pinned real-STARK measurements (v15 guest, image_id 785326d1...)
 
-Generated 2026-12-04 23:50 UTC by `benchmarks/run_measurements.sh`.
+Generated 2026-12-05 13:36 UTC by `benchmarks/run_measurements.sh`.
 
-- **Guest:** v14, image_id `7e868d3f…` (`bin/gps-host`). The v13 results are kept in `n10_measurements_v13.md` and `raw_v13/`.
+- **Guest:** v15, image_id `785326d1…` (`bin/gps-host`). Earlier results: `n10_measurements_v13.md` / `raw_v13/`, `n10_measurements_v14.md` / `raw_v14/`.
 - **Real STARK proofs** (`dev_mode=false`), each pinned with `taskset -c 0-15`,
   `GPS_SEGMENT_PO2=19` (matches the canonical proofs; bounds peak RAM ~6.9 GB).
 - Machine: 16-core CPU, 16 GB, shared with the live desktop session. Key configs n=10; PDF/cross-page n=3.
@@ -11,22 +11,22 @@ Generated 2026-12-04 23:50 UTC by `benchmarks/run_measurements.sh`.
 
 | Configuration | n | Mean (s) | Std dev (s) | Min (s) | Max (s) |
 |---------------|---|----------|-------------|---------|---------|
-| 1-field (balance), Key Registry | 10 | 124.8 | 2.5 | 118.7 | 127.6 |
-| 2-field (balance+holder), Key Registry | 8 | 126.6 | 0.8 | 125.7 | 128.1 |
-| PDF NIF (1 field, FlateDecode) | 3 | 184.5 | 5.3 | 178.4 | 187.7 |
-| Cross-page (balance + welcome, 2 pages) | 3 | 537.2 | 2.4 | 534.6 | 539.3 |
+| 1-field (balance), Key Registry | 10 | 124.7 | 1.3 | 121.8 | 126.0 |
+| 2-field (balance+holder), Key Registry | 10 | 125.6 | 0.2 | 125.2 | 125.8 |
+| PDF NIF (1 field, FlateDecode) | 3 | 188.9 | 0.3 | 188.6 | 189.1 |
+| Cross-page (balance + welcome, 2 pages) | 3 | 528.6 | 7.3 | 520.9 | 535.4 |
 
 ## Raw times
 
-- **1-field (balance), Key Registry** (n=10): 118.7, 125.2, 126.2, 123.9, 124.6, 124.0, 125.6, 127.6, 126.8, 125.9
-- **2-field (balance+holder), Key Registry** (n=8): 125.7, 125.8, 126.2, 126.3, 126.3, 126.6, 128.1, 127.6
-- **PDF NIF (1 field, FlateDecode)** (n=3): 178.4, 187.7, 187.4
-- **Cross-page (balance + welcome, 2 pages)** (n=3): 534.6, 539.3, 537.8
+- **1-field (balance), Key Registry** (n=10): 121.8, 124.3, 124.0, 123.8, 126.0, 124.9, 125.1, 125.9, 125.8, 125.3
+- **2-field (balance+holder), Key Registry** (n=10): 125.5, 125.2, 125.8, 125.3, 125.8, 125.5, 125.5, 125.7, 125.7, 125.8
+- **PDF NIF (1 field, FlateDecode)** (n=3): 188.6, 189.1, 189.1
+- **Cross-page (balance + welcome, 2 pages)** (n=3): 535.4, 529.4, 520.9
 
 ## Notes
 
-- 2-field is n=8: runs 9 and 10 (22:46, 22:47 UTC) were killed by the kernel OOM killer when other
-  applications took the memory. From then on, the original runner logged failures for PDF and
-  cross-page as well. Those three-run sets were re-run with a guard that waits for 6 GB free before
-  each proof (`benchmarks/raw/{pdf,crosspage}.{log,detail}`, 23:12 to 23:48 UTC).
+- Run with a guard that waits for 5 GB free memory before each proof and stops at the first
+  failure (an earlier attempt with the plain runner lost two-field runs to the kernel OOM killer
+  when other applications took the memory). All 26 runs completed, 2026-12-05 12:17 to 13:35.
 - `raw/*.detail` holds, per run: time (s), seal bytes, padded cycles, user cycles.
+- The last run of each configuration is the shipped proof in `proofs/`.

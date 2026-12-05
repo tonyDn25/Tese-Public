@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use base64::Engine;
 use clap::{Parser, Subcommand};
-use gps_core::{Extractor, ProofReceipt, ProofRequest, Session, SignedKeyEntry, Transcript};
+use gps_core::{Extractor, ProofReceipt, ProofRequest, Session, SignedKeyEntry, SignedRevocationList, Transcript};
 use methods::{GPS_GUEST_ELF, GPS_GUEST_ID};
 use risc0_zkvm::{default_prover, ExecutorEnv};
 use std::fs;
@@ -27,6 +27,22 @@ fn load_registry() -> Result<Vec<SignedKeyEntry>> {
     anyhow::bail!("no GPS key registry found, set GPS_KEY_REGISTRY or place nginx/keys/gps-keys.json")
 }
 
+/// The optional root-signed revocation list (v15), from $GPS_REVOCATION_LIST.
+/// Absent means no list is passed and the journal records 0. A path that is set
+/// but unreadable is an error, not a silent "no revocation".
+fn load_revocation() -> Result<Option<SignedRevocationList>> {
+    match std::env::var("GPS_REVOCATION_LIST") {
+        Ok(p) if !p.is_empty() => {
+            let raw = fs::read_to_string(&p).with_context(|| format!("reading revocation list {p}"))?;
+            let l: SignedRevocationList = serde_json::from_str(&raw)
+                .with_context(|| format!("parsing revocation list {p}"))?;
+            eprintln!("  revocation list: {} (issued_at={}, {} revoked)", p, l.list.issued_at, l.list.revoked.len());
+            Ok(Some(l))
+        }
+        _ => Ok(None),
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "gps-host", about = "GPS, ZK Proof Host")]
 struct Args {
@@ -49,6 +65,9 @@ enum Command {
         #[arg(long)] field_session: Vec<String>,
         /// Per-field URL override (parallel to --field; overrides --url for that field)
         #[arg(long)] field_url: Vec<String>,
+        /// Per-field subject binding (parallel to --field): the index of an earlier
+        /// field whose read value this field's must equal, or empty for none.
+        #[arg(long)] field_same_as: Vec<String>,
         /// Per-field numeric convention for an ordering predicate whose extractor
         /// does not name one itself (the regex and JSON paths): plain | eu | us.
         /// Parallel to --field. The anchored number extractor carries its own and
@@ -88,9 +107,9 @@ enum Command {
 fn main() -> Result<()> {
     let args = Args::parse();
     match args.command {
-        Command::Prove { session, url, field, predicate, field_session, field_url, number_format, bonsai, output } =>
+        Command::Prove { session, url, field, predicate, field_session, field_url, field_same_as, number_format, bonsai, output } =>
             run_prove_multi(&session, &url, &field, &predicate, &field_session, &field_url,
-                            &number_format, bonsai, output.as_deref()),
+                            &field_same_as, &number_format, bonsai, output.as_deref()),
         Command::NativeMsg => run_native_messaging(),
         Command::Verify { proof } => run_verify(&proof),
         Command::VerifyValue { proof, expect, salt } => run_verify_value(&proof, &expect, &salt),
@@ -137,6 +156,7 @@ fn run_prove_multi(
     predicates: &[String],
     field_sessions: &[String],
     field_urls: &[String],
+    field_same_as: &[String],
     number_formats: &[String],
     bonsai: bool,
     output_path: Option<&str>,
@@ -176,6 +196,9 @@ fn run_prove_multi(
             let nf = number_formats.get(i).filter(|s| !s.is_empty())
                 .map(|s| parse_number_format(s)
                     .unwrap_or_else(|| panic!("--number-format '{s}': expected plain, eu or us")));
+            let same = field_same_as.get(i).filter(|s| !s.is_empty())
+                .map(|s| s.parse::<u32>()
+                    .unwrap_or_else(|_| panic!("--field-same-as '{s}': expected a field index")));
             gps_core::FieldRequest {
                 extractor,
                 predicate: pred.clone(),
@@ -184,6 +207,7 @@ fn run_prove_multi(
                 extracted_value: String::new(),
                 target_url:   furl.to_string(),
                 number_format: nf,
+                same_value_as: same,
             }
         })
         .collect();
@@ -460,6 +484,8 @@ fn build_output_json(receipt: &ProofReceipt, seal_b64: &str, image_id: &str,
                 "source_session_id":   fr.source_session_id,
                 "trust_anchor":        fr.trust_anchor,
             })).collect::<Vec<_>>(),
+            "same_value":                receipt.same_value,
+            "revocation_list_issued_at": receipt.revocation_list_issued_at,
         },
         "image_id": image_id,
         "metadata": {
@@ -624,8 +650,9 @@ fn run_proof(sessions: &Vec<Session>, request: &ProofRequest, registry: &Vec<Sig
     // 2^po2 cycles so a large execution splits into segments instead of OOM-ing.
     // Set GPS_SEGMENT_PO2 (e.g. 19 or 20) on memory-constrained machines.
     let mut builder = ExecutorEnv::builder();
-    // Guest reads, in order: sessions, request, key registry.
-    builder.write(sessions)?.write(request)?.write(registry)?;
+    // Guest reads, in order: sessions, request, key registry, revocation list.
+    let revocation = load_revocation()?;
+    builder.write(sessions)?.write(request)?.write(registry)?.write(&revocation)?;
     // Segment cap. Every measured number in the dissertation was produced at 2^19,
     // and running without a cap is not a milder configuration: RISC Zero's default
     // needs several times the memory, so on a 16 GB machine the prover is OOM-killed
@@ -802,6 +829,7 @@ fn handle_native_request(request: &serde_json::Value) -> serde_json::Value {
             let (extractor, label) = parse_field_spec(field_str);
             let nf = f.get("number_format").and_then(|v| v.as_str())
                         .and_then(parse_number_format);
+            let same = f.get("same_as").and_then(|v| v.as_u64()).map(|v| v as u32);
             Some(gps_core::FieldRequest {
                 extractor,
                 predicate:    pred.to_string(),
@@ -810,6 +838,7 @@ fn handle_native_request(request: &serde_json::Value) -> serde_json::Value {
                 session_path: session_path.to_string(),
                 target_url:   field_url,
                 number_format: nf,
+                same_value_as: same,
             })
         }).collect();
         if field_requests.is_empty() {
@@ -844,6 +873,7 @@ fn handle_native_request(request: &serde_json::Value) -> serde_json::Value {
             extracted_value: String::new(),
             number_format:   request.get("number_format").and_then(|v| v.as_str())
                                 .and_then(parse_number_format),
+            same_value_as:   None,
         }]);
         ProofRequest {
             fields: single_fields,
@@ -1079,6 +1109,11 @@ fn run_verify(proof_input: &str) -> Result<()> {
         println!(" Statement: {}", r.predicate_statement);
         println!(" Result   : {}", if r.predicate_result { "TRUE" } else { "FALSE" });
     }
+    for (k, i) in &r.same_value {
+        println!(" Subject  : field {} reads the same value as field {}", i, k);
+    }
+    println!(" Revocation: {}", if r.revocation_list_issued_at == 0 { "no list checked".to_string() }
+        else { format!("checked against the root's list issued at {}", r.revocation_list_issued_at) });
     if dev_mode_warned {
         println!(" [!]  Dev mode: the seal is not a real STARK proof");
     }

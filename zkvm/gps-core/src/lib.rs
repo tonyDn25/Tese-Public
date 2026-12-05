@@ -663,6 +663,13 @@ pub struct FieldRequest {
     /// guessing. Equality is a string comparison and needs no convention.
     #[serde(default)]
     pub number_format: Option<NumberFormat>,
+    /// Subject binding (2026-12, ACNS 2027 review A point 2): when set to `k`, the
+    /// guest asserts that this field's read value is byte-identical to field `k`'s
+    /// (`k` must come earlier in the request) and commits the pair to the journal.
+    /// Two pages that state the same account number are then proven to concern the
+    /// same account, without the number itself being published.
+    #[serde(default)]
+    pub same_value_as: Option<u32>,
 }
 
 /// A single proven field result in the journal
@@ -735,6 +742,7 @@ impl ProofRequest {
                 target_url:      self.target_url.clone(),
                 extracted_value: String::new(),
                 number_format:   None,
+                same_value_as:   None,
             }]
         }
     }
@@ -774,6 +782,96 @@ pub struct ProofReceipt {
     /// Absent (empty) on v8 and earlier, where extraction was host-side only.
     #[serde(default)]
     pub binding: String,
+
+    // -- v15 (2026-12) ------------------------------------------------------
+    /// Subject bindings the guest enforced: each `(k, i)` says field `i`'s read
+    /// value is byte-identical to field `k`'s. Empty when none were requested.
+    #[serde(default)]
+    pub same_value: Vec<(u32, u32)>,
+    /// `issued_at` of the root-signed revocation list the guest checked every page
+    /// against, or 0 when no list was supplied. A verifier that requires revocation
+    /// checking rejects 0, and judges how recent a non-zero value is by its policy.
+    #[serde(default)]
+    pub revocation_list_issued_at: i64,
+}
+
+/// The journal layout of guests up to v14, which lack the two v15 fields. RISC
+/// Zero decodes a journal positionally, so a verifier reading an older proof
+/// decodes this and converts.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ProofReceiptV14 {
+    pub session_id: String, pub server_domain: String, pub target_url: String,
+    pub signed_method: String, pub signed_authority: String,
+    pub body_hash: String, pub ciphertext_hash: String,
+    pub field_results: Vec<FieldResult>,
+    pub server_timestamp: String, pub predicate_statement: String, pub predicate_result: bool,
+    pub field_selected: String, pub trust_anchor: String,
+    pub binding: String,
+}
+
+impl From<ProofReceiptV14> for ProofReceipt {
+    fn from(o: ProofReceiptV14) -> Self {
+        ProofReceipt {
+            session_id: o.session_id, server_domain: o.server_domain, target_url: o.target_url,
+            signed_method: o.signed_method, signed_authority: o.signed_authority,
+            body_hash: o.body_hash, ciphertext_hash: o.ciphertext_hash,
+            field_results: o.field_results,
+            server_timestamp: o.server_timestamp, predicate_statement: o.predicate_statement,
+            predicate_result: o.predicate_result, field_selected: o.field_selected,
+            trust_anchor: o.trust_anchor, binding: o.binding,
+            same_value: Vec::new(), revocation_list_issued_at: 0,
+        }
+    }
+}
+
+// -- Revocation (v15, 2026-12, ACNS 2027 review C point 4) --------------------
+// The registry entry's expiry bounds how long a leaf key is trusted, but a key
+// compromised mid-validity stayed trusted until it expired. The root can now sign
+// a revocation list. When the prover supplies one, the guest checks the root's
+// signature, requires the list to be issued no earlier than every page's signed
+// `created` time (so it post-dates the pages and any revocation effective then is
+// in it), refuses a page whose (keyid, authority) was revoked at or before that
+// page's `created`, and commits `issued_at` to the journal.
+
+/// One revoked registry entry.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Revocation {
+    pub keyid: String,
+    pub domain: String,
+    /// Unix time from which pages signed under this key are refused.
+    pub revoked_at: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct RevocationList {
+    pub issued_at: i64,
+    pub revoked: Vec<Revocation>,
+}
+
+impl RevocationList {
+    /// Deterministic bytes the root signs. Entries are sorted, so the order a
+    /// list was written in cannot change what the signature covers.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut r = self.revoked.clone();
+        r.sort();
+        let mut s = format!("gps-revocation-v1\nissued_at={}", self.issued_at);
+        for e in &r {
+            s.push_str(&format!("\nrevoked={}|{}|{}", e.keyid, e.domain, e.revoked_at));
+        }
+        s.into_bytes()
+    }
+
+    /// Whether a page signed at `created` under (keyid, domain) is refused.
+    pub fn refuses(&self, keyid: &str, domain: &str, created: i64) -> bool {
+        self.revoked.iter().any(|e| e.keyid == keyid && e.domain == domain && created >= e.revoked_at)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct SignedRevocationList {
+    pub list: RevocationList,
+    /// Base64 of the DER-encoded ECDSA P-256 signature by the root key.
+    pub root_sig_b64: String,
 }
 
 #[cfg(test)]
@@ -1258,6 +1356,38 @@ mod tests {
         let m = [7u8; 16];
         assert_ne!(body_salt_preimage(&m), m.to_vec());
         assert_ne!(value_salt_preimage(&m, 0), m.to_vec());
+    }
+
+    // -- Revocation list (v15) --------------------------------------------------
+
+    use super::{Revocation, RevocationList};
+
+    fn rl(entries: &[(&str, &str, i64)]) -> RevocationList {
+        RevocationList { issued_at: 1_800_000_000, revoked: entries.iter()
+            .map(|(k, d, t)| Revocation { keyid: k.to_string(), domain: d.to_string(), revoked_at: *t }).collect() }
+    }
+
+    #[test]
+    fn revocation_canonical_bytes_do_not_depend_on_order() {
+        let a = rl(&[("k1", "a.example", 10), ("k2", "b.example", 20)]);
+        let b = rl(&[("k2", "b.example", 20), ("k1", "a.example", 10)]);
+        assert_eq!(a.canonical_bytes(), b.canonical_bytes());
+        assert!(a.canonical_bytes().starts_with(b"gps-revocation-v1\nissued_at=1800000000"));
+    }
+
+    #[test]
+    fn a_revoked_key_is_refused_from_its_revocation_time_on() {
+        let l = rl(&[("k1", "a.example", 100)]);
+        assert!(!l.refuses("k1", "a.example", 99), "a page signed before revocation stays valid");
+        assert!(l.refuses("k1", "a.example", 100));
+        assert!(l.refuses("k1", "a.example", 5_000));
+    }
+
+    #[test]
+    fn revocation_is_per_keyid_and_authority() {
+        let l = rl(&[("k1", "a.example", 100)]);
+        assert!(!l.refuses("k1", "b.example", 5_000), "same keyid, other authority");
+        assert!(!l.refuses("k2", "a.example", 5_000), "other keyid, same authority");
     }
 
     #[test]

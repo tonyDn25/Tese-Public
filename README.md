@@ -16,7 +16,7 @@ by **[`reproduce.sh`](reproduce.sh)**.
 
 | | |
 |---|---|
-| Guest image_id | `7e868d3f6c4880b1ce9415a0c082b4b5ec1493f549c1a9db4f62284b2ee850ef` (sound in-circuit anchored binding + distributed trust) |
+| Guest image_id | `785326d13e8dc6f75dedb5faeb4f8d3b5ac5b0c15645a7b56e6e589799c671eb` (sound in-circuit anchored binding + distributed trust) |
 | Trust anchor | pinned **SPAR root** key → root-signed leaf-key registry, all verified in-circuit |
 | Field binding | **in-circuit**: the host's value is re-extracted inside the zkVM and asserted equal; a forged value or registry entry aborts (no proof) |
 | 1-field proof | 133 s CPU (n=10 pinned mean), seal ~525 KB, tier 2²⁰, peak resident ~4.6 GB, VmPeak ~6.9 GB (`GPS_SEGMENT_PO2=19`) |
@@ -36,7 +36,7 @@ They are committed deliberately, because the artifact would not be reproducible 
 
 The root is not rotatable. Its **public** half is a compile-time constant in the guest
 (`zkvm/methods/guest/src/main.rs`), so it is part of the image identifier
-`7e868d3f…` that every shipped proof verifies against. Changing the root changes the guest,
+`785326d1…` that every shipped proof verifies against. Changing the root changes the guest,
 changes the image identifier, and invalidates those proofs. Shipping the private half is what
 lets anyone re-sign the registry, add an origin, and regenerate the proofs from source.
 
@@ -70,7 +70,7 @@ verifier.html         browser proof inspector (real verify via verify-serve)
 zkvm/                 RISC Zero workspace: gps-core, methods/guest (security core),
                       host (gps-host CLI), risc0-verifier
 bin/                  prebuilt gps-host (+ attack-sim build used by the soundness suite)
-proofs/               four real proofs (dev_mode:false, 7e868d3f)
+proofs/               four real proofs (dev_mode:false, 785326d1)
 sessions/             sample signed-response sessions captured by the extension
 gps-server/           OpenResty (Nginx + Lua) RFC 9421 signer (HTML + PDF) + mock pages
 nginx/keys/           leaf + SPAR root keypairs + gps-keys.json registry
@@ -89,12 +89,12 @@ benchmarks/           n=10 timing campaign + measurement notes
 > **Cloning from GitHub?** The `bin/` prebuilt binaries and `zkvm/target/` are
 > **not** in the repo (git-ignored to keep it lightweight). Run `./reproduce.sh build`
 > **first**: it compiles the zkVM host, asserts the guest `image_id` equals
-> `7e868d3f…`, and produces `zkvm/target/release/host`, which every other command
+> `785326d1…`, and produces `zkvm/target/release/host`, which every other command
 > falls back to. (In the `.tar.gz` bundle, `bin/gps-host` ships prebuilt so `verify`
 > works without a rebuild.)
 
 `reproduce.sh build` recompiles the zkVM and asserts the guest `image_id` equals
-`7e868d3f…`, proving the source in this tree reproduces the shipped artifacts.
+`785326d1…`, proving the source in this tree reproduces the shipped artifacts.
 
 ```bash
 # Verify a shipped proof (real STARK check, no daemon):
