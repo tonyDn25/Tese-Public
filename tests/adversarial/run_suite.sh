@@ -2,8 +2,9 @@
 # ============================================================================
 # GPS adversarial negative-test suite (cases A–I)
 #
-# Exercises the REAL guest (v15, image_id 785326d1…) against adversarial inputs;
-# case L is also run against the v13 guest as submitted (bin/gps-host-v13), if present.
+# Exercises the REAL guest (v16, image_id e9796f4d…) against adversarial inputs;
+# case L is also run against the v13 guest as submitted (bin/gps-host-v13), and case N2
+# against v15 (bin/gps-host-v15), if present.
 # Runs in RISC0_DEV_MODE=1: the guest still EXECUTES in full (every assert/panic
 # fires, every extraction runs), only STARK proving is skipped, so the suite runs
 # in seconds. Dev mode is sound for FUNCTIONAL correctness: it is exactly the
@@ -434,11 +435,12 @@ prove_m "$TMP/session_${SID8}_M2.json"
 if [ -f "$TMP/p.json" ]; then verdict M2 "Alice on /account, Bob on /profile, bound" abort proof "UNEXPECTED PROOF, binding not enforced"
 else verdict M2 "Alice on /account, Bob on /profile, bound" abort abort "$(abort_reason)"; fi
 
-# -- N: revocation list (v15, review C point 4) ---------------------------------
+# -- N: revocation list (v15, v16; review C point 4) ------------------------------
 CREATED=$(printf '%s' "$PARAMS" | grep -oE 'created=[0-9]+' | cut -d= -f2)
 mk_rl() { # <issued_at> <revoked_at or empty> <out> [corrupt]
   local issued="$1" rat="$2" out="$3" canon="gps-revocation-v1\nissued_at=$1" rev='[]'
-  if [ -n "$rat" ]; then canon="$canon\nrevoked=gps-nginx|172.18.0.50|$rat"; rev="[{\"keyid\":\"gps-nginx\",\"domain\":\"172.18.0.50\",\"revoked_at\":$rat}]"; fi
+  local kid="${RL_KEYID:-gps-nginx}"
+  if [ -n "$rat" ]; then canon="$canon\nrevoked=$kid|172.18.0.50|$rat"; rev="[{\"keyid\":\"$kid\",\"domain\":\"172.18.0.50\",\"revoked_at\":$rat}]"; fi
   printf "$canon" > "$TMP/canon_rl"
   openssl dgst -sha256 -sign "$REPO/nginx/keys/gps_root_private.pem" -out "$TMP/rsig_rl.der" "$TMP/canon_rl"
   local s; s=$(base64 -w0 "$TMP/rsig_rl.der"); [ -n "${4:-}" ] && s="${s:0:40}AAAA${s:44}"
@@ -448,15 +450,30 @@ prove_n() { rm -f "$TMP/p.json"; LAST_OUT=$(GPS_REVOCATION_LIST="$1" "$PROD" pro
 mk_rl $((CREATED+1000)) $((CREATED-1)) "$TMP/rl_N1.json"; prove_n "$TMP/rl_N1.json"
 if [ -f "$TMP/p.json" ]; then verdict N1 "key revoked before the page was signed" abort proof "UNEXPECTED PROOF"
 else verdict N1 "key revoked before the page was signed" abort abort "$(abort_reason)"; fi
+# N2: a stolen key signs a page dated before its revocation (created < revoked_at).
 mk_rl $((CREATED+1000)) $((CREATED+10)) "$TMP/rl_N2.json"; prove_n "$TMP/rl_N2.json"
-if [ -f "$TMP/p.json" ]; then verdict N2 "control: key revoked only after the page was signed" proof proof "revocation_list_issued_at $(jq -r '.journal.revocation_list_issued_at' "$TMP/p.json")"
-else verdict N2 "control: key revoked only after the page was signed" proof abort "UNEXPECTED: $(abort_reason)"; fi
+if [ -f "$TMP/p.json" ]; then verdict N2 "backdated page: key revoked after the page's created time" abort proof "UNEXPECTED PROOF"
+else verdict N2 "backdated page: key revoked after the page's created time" abort abort "$(abort_reason)"; fi
+# The same N2 input against v15 (image 785326d1), when that binary is present: v15
+# refused a page only if created >= revoked_at, so a stolen key could backdate.
+if [ -x "$REPO/bin/gps-host-v15" ]; then
+  rm -f "$TMP/p.json"; LAST_OUT=$(GPS_REVOCATION_LIST="$TMP/rl_N2.json" "$REPO/bin/gps-host-v15" prove --session "$SESS" --url /account --field "$BAL" --predicate "> 1000" --output "$TMP/p.json" 2>&1)
+  if [ -f "$TMP/p.json" ]; then
+    NOTES+=("N2 on the v15 guest: PROOF produced under a revoked key (page created=$CREATED, key revoked at $((CREATED+10)), journal revocation_list_issued_at $(jq -r '.journal.revocation_list_issued_at' "$TMP/p.json")).")
+  else
+    NOTES+=("N2 on the v15 guest: aborted, $(abort_reason)")
+  fi
+  echo "  [v15] ${NOTES[-1]}"
+fi
 mk_rl $((CREATED-1)) "" "$TMP/rl_N3.json"; prove_n "$TMP/rl_N3.json"
 if [ -f "$TMP/p.json" ]; then verdict N3 "revocation list older than the page" abort proof "UNEXPECTED PROOF"
 else verdict N3 "revocation list older than the page" abort abort "$(abort_reason)"; fi
 mk_rl $((CREATED+1000)) "" "$TMP/rl_N4.json" corrupt; prove_n "$TMP/rl_N4.json"
 if [ -f "$TMP/p.json" ]; then verdict N4 "forged root signature on the revocation list" abort proof "UNEXPECTED PROOF"
 else verdict N4 "forged root signature on the revocation list" abort abort "$(abort_reason)"; fi
+RL_KEYID=other-key mk_rl $((CREATED+1000)) $((CREATED-1)) "$TMP/rl_N5.json"; prove_n "$TMP/rl_N5.json"
+if [ -f "$TMP/p.json" ]; then verdict N5 "control: a valid list that revokes another key" proof proof "revocation_list_issued_at $(jq -r '.journal.revocation_list_issued_at' "$TMP/p.json")"
+else verdict N5 "control: a valid list that revokes another key" proof abort "UNEXPECTED: $(abort_reason)"; fi
 
 echo
 echo "=== $overall_pass passed, $overall_fail failed ==="
@@ -467,7 +484,7 @@ echo "=== $overall_pass passed, $overall_fail failed ==="
   echo
   echo "Generated by \`tests/adversarial/run_suite.sh\` on $(date -u '+%Y-%m-%d %H:%M UTC')."
   echo
-  echo "- **Guest:** v15, image_id \`785326d1…\` (production binary \`bin/gps-host\`). v14 added the key cache keyed by (keyid, authority) with expiry checked per page and independent body/value salts (ACNS 2027 review A); v15 adds in-circuit subject binding (cases M) and a root-signed revocation list (cases N)."
+  echo "- **Guest:** v16, image_id \`e9796f4d…\` (production binary \`bin/gps-host\`). v14 added the key cache keyed by (keyid, authority) with expiry checked per page and independent body/value salts (ACNS 2027 review A); v15 added in-circuit subject binding (cases M) and a root-signed revocation list (cases N); v16 refuses every page under a revoked key, so a stolen key cannot backdate past its revocation (case N2)."
   echo "- **Mode:** \`RISC0_DEV_MODE=1\`: the guest executes in full (all asserts/panics/extraction"
   echo "  run); only the STARK seal is skipped. Functional soundness is exactly what is tested."
   echo "- **Forged-hint cases (A, E):** run against the \`--features attack-sim\` build"
@@ -488,7 +505,7 @@ echo "=== $overall_pass passed, $overall_fail failed ==="
   echo "**Totals: $overall_pass passed, $overall_fail failed.**"
   if [ "${#NOTES[@]}" -gt 0 ]; then
     echo
-    echo "**Against the guest as submitted:**"
+    echo "**Against earlier guests (v13 as submitted, v15):**"
     for n in "${NOTES[@]}"; do echo "- $n"; done
   fi
   cat <<'DISCUSSION'
@@ -496,8 +513,8 @@ echo "=== $overall_pass passed, $overall_fail failed ==="
 ## Discussion
 
 ### No unexpected passes
-No case produced a proof that should not exist. The only `proof` outcomes are A0 (the clean
-control) and B and C, where the bound value is the **first match of the requested pattern in the
+No case produced a proof that should not exist. The only `proof` outcomes are the four clean
+controls (A0, J4, M1, N5) and B and C, where the bound value is the **first match of the requested pattern in the
 origin-signed body**, exactly what the guest guarantees. A prover cannot inject content the origin
 did not sign: every body that yields a proof carries a valid content-digest and a valid 6-component
 RFC 9421 signature under a root-vouched leaf key. The forge cases (A, E) and every tampering case

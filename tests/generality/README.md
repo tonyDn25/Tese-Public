@@ -56,3 +56,23 @@ assumption about the issuer's formatting, held in verifier code, outside the pro
 statement. A template change on the issuer's side, or a processor reused for a second
 issuer, moves the reading without any proof failing. This is the same structure as the
 SPAR 5.500 case before Definition 2.
+
+## The zkTLS side: ZKP2P's Revolut verifier
+
+Read from source, not executed (Section 6.4 of the paper, second paragraph).
+
+- Repository: `https://github.com/zkp2p/zkp2p-v2-contracts`, commit `e8b6d0e`
+  ("Deploy to base and base staging (#15)", 17 Jan 2025); deployment record
+  `deployments/base/RevolutReclaimVerifier.json`.
+- `contracts/verifiers/RevolutReclaimVerifier.sol`, `_parseAmount`: the Reclaim-attested amount
+  string is parsed with `stringToUint(_decimals - 2)`, under the source comment "Revolut amount is
+  scaled by 100 (e.g. 20064 => 200.64)", whatever the currency of the payment.
+- `contracts/verifiers/BasePaymentVerifier.sol:53`: `addCurrency` is `onlyOwner` and needs no change
+  to the verifier.
+- `deployments/verifiers/revolut_reclaim.ts:72`: the currencies enabled at deployment are EUR, GBP,
+  USD and SGD, all with two minor-unit digits in ISO 4217.
+
+Scope, as for the zkEmail side: not an exploit. The fixed scale is right for the four currencies
+enabled at deployment; for a currency added later (ISO 4217 gives JPY no minor unit and KWD three),
+the right scale depends on how Revolut encodes it, which neither the attestation nor the contract
+states. We have not checked how Revolut encodes those currencies.

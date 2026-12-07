@@ -26,6 +26,12 @@ unset RISC0_DEV_MODE          # REAL proofs
 CORES="${CORES:-0-15}"
 N_KEY="${N_KEY:-10}"
 N_AUX="${N_AUX:-3}"
+# Wait for this much free memory (GB) before each proof, so the kernel OOM killer
+# cannot take a run when other applications fill RAM; stop at the first failure.
+MIN_FREE_GB="${MIN_FREE_GB:-5}"
+# SHIP=1 copies the last run of each configuration into proofs/ (the shipped proofs).
+SHIP="${SHIP:-0}"
+declare -A SHIPNAME=([1field]=proof_1field [2field]=proof_2field [pdf]=proof_pdf_nif [crosspage]=proof_multipage)
 RAW="$REPO/benchmarks/raw"; mkdir -p "$RAW"
 PROG="$REPO/benchmarks/progress.log"; : > "$PROG"
 
@@ -46,6 +52,7 @@ run_config() {
   echo "[$(date +%H:%M:%S)] config $name : n=$n" | tee -a "$PROG"
   for i in $(seq 1 "$n"); do
     rm -f "$out" "$out.salt"
+    while [ "$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)" -lt "$MIN_FREE_GB" ]; do sleep 20; done
     taskset -c "$CORES" "$BIN" prove "$@" --output "$out" > "$out.err" 2>&1
     if [ -f "$out" ]; then
       local t dm sz tc uc; t=$(jq -r '.metadata.proof_time_seconds' "$out"); dm=$(jq -r '.metadata.dev_mode' "$out")
@@ -55,8 +62,12 @@ run_config() {
       echo "$t" >> "$log"
       echo "$t $sz $tc $uc" >> "$RAW/$name.detail"
       echo "[$(date +%H:%M:%S)]   $name run $i/$n : ${t}s seal=${sz}B cycles=${tc} user=${uc} (dev_mode=$dm)" | tee -a "$PROG"
+      if [ "$SHIP" = 1 ] && [ "$i" = "$n" ]; then
+        cp "$out" "$REPO/proofs/${SHIPNAME[$name]}.json"; cp "$out.salt" "$REPO/proofs/${SHIPNAME[$name]}.json.salt"
+        echo "[$(date +%H:%M:%S)]   shipped as proofs/${SHIPNAME[$name]}.json" | tee -a "$PROG"
+      fi
     else
-      echo "[$(date +%H:%M:%S)]   $name run $i/$n : FAILED (no proof)" | tee -a "$PROG"
+      echo "[$(date +%H:%M:%S)]   $name run $i/$n : FAILED (no proof)" | tee -a "$PROG"; tail -3 "$out.err" | tee -a "$PROG"; exit 1
     fi
     rm -f "$out" "$out.salt" "$out.err"
   done
@@ -101,9 +112,9 @@ for key,desc in cfgs:
         rows.append(f"| {desc} | 0 |, |, |, |, |")
 out=os.path.join(repo,"benchmarks","n10_measurements.md")
 with open(out,"w") as f:
-    f.write("# CPU-pinned real-STARK measurements (v15 guest, image_id 785326d1...)\n\n")
+    f.write("# CPU-pinned real-STARK measurements (v16 guest, image_id e9796f4d...)\n\n")
     f.write(f"Generated {datetime.datetime.utcnow():%Y-%m-%d %H:%M UTC} by `benchmarks/run_measurements.sh`.\n\n")
-    f.write("- **Guest:** v15, image_id `785326d1…` (`bin/gps-host`). Earlier results: `n10_measurements_v13.md` / `raw_v13/`, `n10_measurements_v14.md` / `raw_v14/`.\n")
+    f.write("- **Guest:** v16, image_id `e9796f4d…` (`bin/gps-host`). Earlier results: `n10_measurements_v13.md` / `raw_v13/`, `n10_measurements_v14.md` / `raw_v14/`, `n10_measurements_v15.md` / `raw_v15/`.\n")
     f.write(f"- **Real STARK proofs** (`dev_mode=false`), each pinned with `taskset -c {os.environ.get('CORES','0-15')}`,\n")
     f.write("  `GPS_SEGMENT_PO2=19` (matches the canonical proofs; bounds peak RAM ~6.9 GB).\n")
     f.write(f"- Machine: 16-core CPU, 16 GB, shared with the live desktop session. Key configs n={nkey}; PDF/cross-page n={naux}.\n")

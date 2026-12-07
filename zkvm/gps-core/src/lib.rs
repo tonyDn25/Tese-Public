@@ -838,7 +838,9 @@ impl From<ProofReceiptV14> for ProofReceipt {
 pub struct Revocation {
     pub keyid: String,
     pub domain: String,
-    /// Unix time from which pages signed under this key are refused.
+    /// Unix time the root revoked the key. Recorded and signed, but since v16 it
+    /// does not limit the refusal: the signer sets a page's `created`, so a stolen
+    /// key could date a page before this time.
     pub revoked_at: i64,
 }
 
@@ -861,9 +863,11 @@ impl RevocationList {
         s.into_bytes()
     }
 
-    /// Whether a page signed at `created` under (keyid, domain) is refused.
-    pub fn refuses(&self, keyid: &str, domain: &str, created: i64) -> bool {
-        self.revoked.iter().any(|e| e.keyid == keyid && e.domain == domain && created >= e.revoked_at)
+    /// Whether a page under (keyid, domain) is refused. Every page under a listed
+    /// key is refused, whatever its `created` time: `created` is chosen by the
+    /// signer, so a key thief could backdate a page past any time-based cut-off.
+    pub fn refuses(&self, keyid: &str, domain: &str) -> bool {
+        self.revoked.iter().any(|e| e.keyid == keyid && e.domain == domain)
     }
 }
 
@@ -1376,18 +1380,18 @@ mod tests {
     }
 
     #[test]
-    fn a_revoked_key_is_refused_from_its_revocation_time_on() {
+    fn a_revoked_key_is_refused_for_every_page_even_backdated() {
         let l = rl(&[("k1", "a.example", 100)]);
-        assert!(!l.refuses("k1", "a.example", 99), "a page signed before revocation stays valid");
-        assert!(l.refuses("k1", "a.example", 100));
-        assert!(l.refuses("k1", "a.example", 5_000));
+        // No `created` argument any more: a page dated before the revocation
+        // (as a key thief would date it) is refused like any other.
+        assert!(l.refuses("k1", "a.example"));
     }
 
     #[test]
     fn revocation_is_per_keyid_and_authority() {
         let l = rl(&[("k1", "a.example", 100)]);
-        assert!(!l.refuses("k1", "b.example", 5_000), "same keyid, other authority");
-        assert!(!l.refuses("k2", "a.example", 5_000), "other keyid, same authority");
+        assert!(!l.refuses("k1", "b.example"), "same keyid, other authority");
+        assert!(!l.refuses("k2", "a.example"), "other keyid, same authority");
     }
 
     #[test]

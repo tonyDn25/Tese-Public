@@ -16,7 +16,7 @@ by **[`reproduce.sh`](reproduce.sh)**.
 
 | | |
 |---|---|
-| Guest image_id | `785326d13e8dc6f75dedb5faeb4f8d3b5ac5b0c15645a7b56e6e589799c671eb` (sound in-circuit anchored binding + distributed trust) |
+| Guest image_id | `e9796f4df73d208dd85d1fd7c87a6498fe42400d0dff1032a09720f86f194929` (sound in-circuit anchored binding + distributed trust) |
 | Trust anchor | pinned **SPAR root** key → root-signed leaf-key registry, all verified in-circuit |
 | Field binding | **in-circuit**: the host's value is re-extracted inside the zkVM and asserted equal; a forged value or registry entry aborts (no proof) |
 | 1-field proof | 133 s CPU (n=10 pinned mean), seal ~525 KB, tier 2²⁰, peak resident ~4.6 GB, VmPeak ~6.9 GB (`GPS_SEGMENT_PO2=19`) |
@@ -36,7 +36,7 @@ They are committed deliberately, because the artifact would not be reproducible 
 
 The root is not rotatable. Its **public** half is a compile-time constant in the guest
 (`zkvm/methods/guest/src/main.rs`), so it is part of the image identifier
-`785326d1…` that every shipped proof verifies against. Changing the root changes the guest,
+`e9796f4d…` that every shipped proof verifies against. Changing the root changes the guest,
 changes the image identifier, and invalidates those proofs. Shipping the private half is what
 lets anyone re-sign the registry, add an origin, and regenerate the proofs from source.
 
@@ -70,7 +70,7 @@ verifier.html         browser proof inspector (real verify via verify-serve)
 zkvm/                 RISC Zero workspace: gps-core, methods/guest (security core),
                       host (gps-host CLI), risc0-verifier
 bin/                  prebuilt gps-host (+ attack-sim build used by the soundness suite)
-proofs/               four real proofs (dev_mode:false, 785326d1)
+proofs/               four real proofs (dev_mode:false, e9796f4d)
 sessions/             sample signed-response sessions captured by the extension
 gps-server/           OpenResty (Nginx + Lua) RFC 9421 signer (HTML + PDF) + mock pages
 nginx/keys/           leaf + SPAR root keypairs + gps-keys.json registry
@@ -89,12 +89,12 @@ benchmarks/           n=10 timing campaign + measurement notes
 > **Cloning from GitHub?** The `bin/` prebuilt binaries and `zkvm/target/` are
 > **not** in the repo (git-ignored to keep it lightweight). Run `./reproduce.sh build`
 > **first**: it compiles the zkVM host, asserts the guest `image_id` equals
-> `785326d1…`, and produces `zkvm/target/release/host`, which every other command
+> `e9796f4d…`, and produces `zkvm/target/release/host`, which every other command
 > falls back to. (In the `.tar.gz` bundle, `bin/gps-host` ships prebuilt so `verify`
 > works without a rebuild.)
 
 `reproduce.sh build` recompiles the zkVM and asserts the guest `image_id` equals
-`785326d1…`, proving the source in this tree reproduces the shipped artifacts.
+`e9796f4d…`, proving the source in this tree reproduces the shipped artifacts.
 
 ```bash
 # Verify a shipped proof (real STARK check, no daemon):
@@ -121,8 +121,9 @@ audited selection rule; and the predicate holds, all under the specific
 **Not proven (prototype scope):**
 - **Real-world truth.** SPAR proves provenance + integrity, not correctness: an
   honest-but-wrong origin can sign a false value into a valid proof.
-- **Registry scope.** One root, an offline + HTTP registry; expiry is carried but
-  revocation / transparency-log are future work.
+- **Registry scope.** One root, an offline + HTTP registry; expiry is carried, and an
+  optional root-signed revocation list is checked in-circuit (a revoked key is refused for
+  every page); a transparency log is future work.
 - **TLS channel.** Integrity rests on the RFC 9421 application-layer signature over
   the response, not on the transport.
 - **Field identity.** The value is the **first match** of the named pattern in the

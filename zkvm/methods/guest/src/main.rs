@@ -185,15 +185,15 @@ fn main() {
                 "Field '{}': registry entry for '{}' expired (not_after={}, created={})",
                 field_req.field_label, page_keyid, not_after, signing_ts);
         }
-        // Revocation (v15): the list must post-date the page, so any revocation in
-        // force when the page was signed is in it; then the key must not be revoked
-        // at the page's signed time.
+        // Revocation (v15, v16): the list must post-date the page. A key on the
+        // list is refused for every page, whatever its `created` time (v16): the
+        // signer sets `created`, so a key thief could backdate past a cut-off.
         if let Some(srl) = &revocation {
             assert!(srl.list.issued_at >= signing_ts,
                 "Field '{}': revocation list issued at {} predates the page (created={}); a newer list is required",
                 field_req.field_label, srl.list.issued_at, signing_ts);
-            assert!(!srl.list.refuses(&page_keyid, &page_authority, signing_ts),
-                "Field '{}': key '{}' for '{}' is revoked (page created={})",
+            assert!(!srl.list.refuses(&page_keyid, &page_authority),
+                "Field '{}': key '{}' for '{}' is revoked (page created={}); a revoked key is refused for every page",
                 field_req.field_label, page_keyid, page_authority, signing_ts);
         }
 
