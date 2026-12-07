@@ -304,7 +304,7 @@ cmd_expected(){
   hdr "Expected results (this machine, v16 guest, 2026-12; CPU, 16 GB)"
   cat <<EOF
   image_id            : ${EXP_IMAGE_ID}
-  Proving (Table 5)   : 1-field 120.8 s (n=10) · 2-field 129.3 s (n=10)  pinned means
+  Proving (Table 5)   : 1-field 125.7 s (n=10) · 2-field 126.6 s (n=10)  pinned means, interleaved
                         PDF 196.9 s · cross-page 559.8 s                 (n=3 means)
                         seals: 525 / 526 / 788 KB / 2.29 MB ; peak resident ~4.6 GB, VmPeak ~6.9 GB
                         padded cycles: 1-/2-field 1,048,576 (2^20); PDF 1,572,864 (three 2^19

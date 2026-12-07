@@ -11,6 +11,9 @@
 # uses) is appended to a per-config log; stats computed at the end.
 #
 # Usage: benchmarks/run_measurements.sh
+#        INTERLEAVE=1 benchmarks/run_measurements.sh   (1-field and 2-field only, runs
+#        alternating 1,2,1,2,... so machine drift hits both equally; PDF and cross-page
+#        logs from the last full run are kept)
 # Output: benchmarks/raw/*.log  and  benchmarks/n10_measurements.md
 # ============================================================================
 set -u
@@ -44,45 +47,62 @@ NIF='regex:Contribuinte sob o n .{0,20}?(500 960 046)|||nif'
 MB1='regex:id="balance">.{0,20}?([+-]?[0-9]+(\.[0-9]+)?)|||balance'
 MW2='regex:Caixadirecta, .{0,50}?(António Silva)|||welcome_name'
 
+INTERLEAVE="${INTERLEAVE:-0}"
+
+# prove_once <name> <i> <n> <prove args...>
+prove_once() {
+  local name="$1" i="$2" n="$3"; shift 3
+  local log="$RAW/$name.log"
+  local out="$REPO/benchmarks/_tmp_${name}.json"
+  rm -f "$out" "$out.salt"
+  while [ "$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)" -lt "$MIN_FREE_GB" ]; do sleep 20; done
+  taskset -c "$CORES" "$BIN" prove "$@" --output "$out" > "$out.err" 2>&1
+  if [ -f "$out" ]; then
+    local t dm sz tc uc; t=$(jq -r '.metadata.proof_time_seconds' "$out"); dm=$(jq -r '.metadata.dev_mode' "$out")
+    sz=$(jq -r '.metadata.proof_size_bytes' "$out")
+    tc=$(grep -oE "total cycles: [0-9]+" "$out.err" | grep -oE "[0-9]+$")
+    uc=$(grep -oE "user cycles: [0-9]+" "$out.err" | grep -oE "[0-9]+$")
+    echo "$t" >> "$log"
+    echo "$t $sz $tc $uc" >> "$RAW/$name.detail"
+    echo "[$(date +%H:%M:%S)]   $name run $i/$n : ${t}s seal=${sz}B cycles=${tc} user=${uc} (dev_mode=$dm)" | tee -a "$PROG"
+    if [ "$SHIP" = 1 ] && [ "$i" = "$n" ]; then
+      cp "$out" "$REPO/proofs/${SHIPNAME[$name]}.json"; cp "$out.salt" "$REPO/proofs/${SHIPNAME[$name]}.json.salt"
+      echo "[$(date +%H:%M:%S)]   shipped as proofs/${SHIPNAME[$name]}.json" | tee -a "$PROG"
+    fi
+  else
+    echo "[$(date +%H:%M:%S)]   $name run $i/$n : FAILED (no proof)" | tee -a "$PROG"; tail -3 "$out.err" | tee -a "$PROG"; exit 1
+  fi
+  rm -f "$out" "$out.salt" "$out.err"
+}
+
 # run_config <logname> <n> -- <prove args...>
 run_config() {
   local name="$1" n="$2"; shift 3   # drop name n --
-  local log="$RAW/$name.log"; : > "$log"; : > "$RAW/$name.detail"
-  local out="$REPO/benchmarks/_tmp_${name}.json"
+  : > "$RAW/$name.log"; : > "$RAW/$name.detail"
   echo "[$(date +%H:%M:%S)] config $name : n=$n" | tee -a "$PROG"
-  for i in $(seq 1 "$n"); do
-    rm -f "$out" "$out.salt"
-    while [ "$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)" -lt "$MIN_FREE_GB" ]; do sleep 20; done
-    taskset -c "$CORES" "$BIN" prove "$@" --output "$out" > "$out.err" 2>&1
-    if [ -f "$out" ]; then
-      local t dm sz tc uc; t=$(jq -r '.metadata.proof_time_seconds' "$out"); dm=$(jq -r '.metadata.dev_mode' "$out")
-      sz=$(jq -r '.metadata.proof_size_bytes' "$out")
-      tc=$(grep -oE "total cycles: [0-9]+" "$out.err" | grep -oE "[0-9]+$")
-      uc=$(grep -oE "user cycles: [0-9]+" "$out.err" | grep -oE "[0-9]+$")
-      echo "$t" >> "$log"
-      echo "$t $sz $tc $uc" >> "$RAW/$name.detail"
-      echo "[$(date +%H:%M:%S)]   $name run $i/$n : ${t}s seal=${sz}B cycles=${tc} user=${uc} (dev_mode=$dm)" | tee -a "$PROG"
-      if [ "$SHIP" = 1 ] && [ "$i" = "$n" ]; then
-        cp "$out" "$REPO/proofs/${SHIPNAME[$name]}.json"; cp "$out.salt" "$REPO/proofs/${SHIPNAME[$name]}.json.salt"
-        echo "[$(date +%H:%M:%S)]   shipped as proofs/${SHIPNAME[$name]}.json" | tee -a "$PROG"
-      fi
-    else
-      echo "[$(date +%H:%M:%S)]   $name run $i/$n : FAILED (no proof)" | tee -a "$PROG"; tail -3 "$out.err" | tee -a "$PROG"; exit 1
-    fi
-    rm -f "$out" "$out.salt" "$out.err"
-  done
+  for i in $(seq 1 "$n"); do prove_once "$name" "$i" "$n" "$@"; done
 }
 
+ARGS1=(--session "$SESS1" --url /account --field "$BAL" --predicate '> 1000')
+ARGS2=(--session "$SESS1" --url /account --field "$BAL" --predicate '> 1000' --field "$HOLD" --predicate '== "Alice Smith"')
+
 echo "START $(date)" | tee -a "$PROG"
-run_config 1field  "$N_KEY" -- --session "$SESS1" --url /account \
-  --field "$BAL"  --predicate '> 1000'
-run_config 2field  "$N_KEY" -- --session "$SESS1" --url /account \
-  --field "$BAL"  --predicate '> 1000' --field "$HOLD" --predicate '== "Alice Smith"'
+if [ "$INTERLEAVE" = 1 ]; then
+  for c in 1field 2field; do : > "$RAW/$c.log"; : > "$RAW/$c.detail"; done
+  echo "[$(date +%H:%M:%S)] interleaved 1field/2field : n=$N_KEY each" | tee -a "$PROG"
+  for i in $(seq 1 "$N_KEY"); do
+    prove_once 1field "$i" "$N_KEY" "${ARGS1[@]}"
+    prove_once 2field "$i" "$N_KEY" "${ARGS2[@]}"
+  done
+else
+run_config 1field  "$N_KEY" -- "${ARGS1[@]}"
+run_config 2field  "$N_KEY" -- "${ARGS2[@]}"
 run_config pdf     "$N_AUX" -- --session "$SESSP" --url /comprovativo.pdf \
   --field "$NIF"  --predicate '== 500 960 046'
 run_config crosspage "$N_AUX" -- --session "$SESSM" \
   --field "$MB1" --predicate '> 1000'        --field-session "$SESSM" --field-url /account \
   --field "$MW2" --predicate '== António Silva' --field-session "$SESSM" --field-url /mypage
+fi
 echo "DONE $(date)" | tee -a "$PROG"
 
 # -- Stats + markdown --------------------------------------------------------
@@ -118,6 +138,8 @@ with open(out,"w") as f:
     f.write(f"- **Real STARK proofs** (`dev_mode=false`), each pinned with `taskset -c {os.environ.get('CORES','0-15')}`,\n")
     f.write("  `GPS_SEGMENT_PO2=19` (matches the canonical proofs; bounds peak RAM ~6.9 GB).\n")
     f.write(f"- Machine: 16-core CPU, 16 GB, shared with the live desktop session. Key configs n={nkey}; PDF/cross-page n={naux}.\n")
+    if os.environ.get("INTERLEAVE")=="1":
+        f.write("- **1-field and 2-field runs interleaved** (1,2,1,2,...) so machine drift affects both equally; PDF and cross-page rows are from the preceding full run.\n")
     f.write("- Times are `metadata.proof_time_seconds` (the prover's measured elapsed, the same\n")
     f.write("  figure dissertation Table 6.3 reports).\n\n")
     f.write("| Configuration | n | Mean (s) | Std dev (s) | Min (s) | Max (s) |\n")

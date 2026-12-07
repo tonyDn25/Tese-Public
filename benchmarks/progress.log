@@ -1,36 +1,23 @@
-START Sun Dec  6 10:52:17 PM WET 2026
-[22:52:17] config 1field : n=10
-[22:54:12]   1field run 1/10 : 115.04877261s seal=537804B cycles=1048576 user=691780 (dev_mode=false)
-[22:56:10]   1field run 2/10 : 118.706620906s seal=537804B cycles=1048576 user=691602 (dev_mode=false)
-[22:58:10]   1field run 3/10 : 119.38623075s seal=537804B cycles=1048576 user=691730 (dev_mode=false)
-[23:00:10]   1field run 4/10 : 120.065486052s seal=537804B cycles=1048576 user=691716 (dev_mode=false)
-[23:02:11]   1field run 5/10 : 121.190666398s seal=537804B cycles=1048576 user=691614 (dev_mode=false)
-[23:04:12]   1field run 6/10 : 121.109388578s seal=537804B cycles=1048576 user=691718 (dev_mode=false)
-[23:06:14]   1field run 7/10 : 121.331732245s seal=537804B cycles=1048576 user=691669 (dev_mode=false)
-[23:08:16]   1field run 8/10 : 122.490993855s seal=537804B cycles=1048576 user=691926 (dev_mode=false)
-[23:10:20]   1field run 9/10 : 123.422549114s seal=537804B cycles=1048576 user=691674 (dev_mode=false)
-[23:12:25]   1field run 10/10 : 124.851803592s seal=537804B cycles=1048576 user=691680 (dev_mode=false)
-[23:12:25]   shipped as proofs/proof_1field.json
-[23:12:25] config 2field : n=10
-[23:14:31]   2field run 1/10 : 126.344943819s seal=538836B cycles=1048576 user=821185 (dev_mode=false)
-[23:16:39]   2field run 2/10 : 127.71615801s seal=538836B cycles=1048576 user=820797 (dev_mode=false)
-[23:18:48]   2field run 3/10 : 128.534706236s seal=538836B cycles=1048576 user=820810 (dev_mode=false)
-[23:20:56]   2field run 4/10 : 128.766826439s seal=538836B cycles=1048576 user=821111 (dev_mode=false)
-[23:23:06]   2field run 5/10 : 129.465785254s seal=538836B cycles=1048576 user=820697 (dev_mode=false)
-[23:25:16]   2field run 6/10 : 129.515471365s seal=538836B cycles=1048576 user=820699 (dev_mode=false)
-[23:27:26]   2field run 7/10 : 130.152478539s seal=538836B cycles=1048576 user=820741 (dev_mode=false)
-[23:29:36]   2field run 8/10 : 130.433038594s seal=538836B cycles=1048576 user=821017 (dev_mode=false)
-[23:31:47]   2field run 9/10 : 130.905095528s seal=538836B cycles=1048576 user=820664 (dev_mode=false)
-[23:33:58]   2field run 10/10 : 130.901211025s seal=538836B cycles=1048576 user=820724 (dev_mode=false)
-[23:33:58]   shipped as proofs/proof_2field.json
-[23:33:58] config pdf : n=3
-[23:37:15]   pdf run 1/3 : 196.601653683s seal=806614B cycles=1572864 user=1167313 (dev_mode=false)
-[23:40:32]   pdf run 2/3 : 197.075811642s seal=806614B cycles=1572864 user=1167329 (dev_mode=false)
-[23:43:49]   pdf run 3/3 : 196.947517901s seal=806614B cycles=1572864 user=1167498 (dev_mode=false)
-[23:43:49]   shipped as proofs/proof_pdf_nif.json
-[23:43:49] config crosspage : n=3
-[23:53:07]   crosspage run 1/3 : 557.73980111s seal=2403050B cycles=4456448 user=3562191 (dev_mode=false)
-[00:02:29]   crosspage run 2/3 : 561.293023279s seal=2403050B cycles=4456448 user=3562135 (dev_mode=false)
-[00:11:49]   crosspage run 3/3 : 560.329226076s seal=2403050B cycles=4456448 user=3562137 (dev_mode=false)
-[00:11:49]   shipped as proofs/proof_multipage.json
-DONE Mon Dec  7 12:11:49 AM WET 2026
+START Mon Dec  7 12:44:36 AM WET 2026
+[00:44:36] interleaved 1field/2field : n=10 each
+[00:46:31]   1field run 1/10 : 114.645457302s seal=537804B cycles=1048576 user=691637 (dev_mode=false)
+[00:48:31]   2field run 1/10 : 119.795995468s seal=538836B cycles=1048576 user=820658 (dev_mode=false)
+[00:50:33]   1field run 2/10 : 122.427082372s seal=537804B cycles=1048576 user=691959 (dev_mode=false)
+[00:52:40]   2field run 2/10 : 126.132906402s seal=538836B cycles=1048576 user=821254 (dev_mode=false)
+[00:54:46]   1field run 3/10 : 126.36212474s seal=537804B cycles=1048576 user=691810 (dev_mode=false)
+[00:56:53]   2field run 3/10 : 126.788695061s seal=538836B cycles=1048576 user=820691 (dev_mode=false)
+[00:59:00]   1field run 4/10 : 127.362876879s seal=537804B cycles=1048576 user=691780 (dev_mode=false)
+[01:01:08]   2field run 4/10 : 127.30990811s seal=538836B cycles=1048576 user=820666 (dev_mode=false)
+[01:03:15]   1field run 5/10 : 127.468055635s seal=537804B cycles=1048576 user=691872 (dev_mode=false)
+[01:05:23]   2field run 5/10 : 127.695626198s seal=538836B cycles=1048576 user=820917 (dev_mode=false)
+[01:07:31]   1field run 6/10 : 127.647631769s seal=537804B cycles=1048576 user=691808 (dev_mode=false)
+[01:09:39]   2field run 6/10 : 127.768305809s seal=538836B cycles=1048576 user=820745 (dev_mode=false)
+[01:11:46]   1field run 7/10 : 127.629022947s seal=537804B cycles=1048576 user=691820 (dev_mode=false)
+[01:13:54]   2field run 7/10 : 127.615032063s seal=538836B cycles=1048576 user=820666 (dev_mode=false)
+[01:16:02]   1field run 8/10 : 127.751642076s seal=537804B cycles=1048576 user=691936 (dev_mode=false)
+[01:18:09]   2field run 8/10 : 127.617291243s seal=538836B cycles=1048576 user=820695 (dev_mode=false)
+[01:20:17]   1field run 9/10 : 127.614843646s seal=537804B cycles=1048576 user=691823 (dev_mode=false)
+[01:22:25]   2field run 9/10 : 127.3773746s seal=538836B cycles=1048576 user=820747 (dev_mode=false)
+[01:24:32]   1field run 10/10 : 127.773198604s seal=537804B cycles=1048576 user=691685 (dev_mode=false)
+[01:26:40]   2field run 10/10 : 127.829745596s seal=538836B cycles=1048576 user=820869 (dev_mode=false)
+DONE Mon Dec  7 01:26:40 AM WET 2026
